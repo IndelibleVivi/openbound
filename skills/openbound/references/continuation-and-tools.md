@@ -58,6 +58,8 @@ python3 scripts/inspect_public_candidate.py \
 
 对已人工审阅的二进制文件或文档示例误报，可通过 `--ack-file /private/ack.json` 传入按 `path + sha256`（以及 `rule_id`）绑定的确认清单（`schema: "openbound-ack/1"`）；只要对应文件字节发生变化，确认自动失效并重新触发命中或覆盖缺口。
 
+对项目自己的私人域名、内部代号或昵称，可通过 `--terms-file /private/terms.txt` 传入逐行私人词表（`#` 注释与空行忽略，保持在候选之外）。词表大小写不敏感地扫描所有选定工作树/index/ref/历史文本、commit/tag metadata 与路径，命中仅报 `custom.private-term` 且绝不回显词原文；词表摘要绑定进报告 `rules.terms_sha256`。报告同时返回通俗易懂的 `remaining_human_review`，写明零命中后仍需人工确认的剩余边界。
+
 第一条用于实际有 Git 的工作树/index；第二条用于即将交付的精确 ref 和其历史。`--candidate-ref` 检查所选树、提交 metadata，以及显式所选 annotated tag 链；`--history-ref` 再检查本地可达历史的内容与 commit metadata。其他 refs、忽略文件和 Release 附件不会因此被覆盖。不能因为脚本支持历史检查就为所有任务额外检查私人历史。
 
 非 Git 作品由 `verify_public_work.py` 在临时副本初始化空模板 Git index 并显式加入文件（包括被 ignore 的候选内容）后调用检查器；回执绑定原候选身份并注明 adapter，原候选不被修改。该路径拒绝 history/ref 选择。有普通 `.git` 目录的候选按真实仓库检查；wrapper 拒绝 `.git` 文件间接指向外部 worktree，避免误扫描私人父仓库。需要高级 worktree 检查时明确范围并直接使用 scanner。
@@ -75,7 +77,7 @@ python3 scripts/verify_public_work.py status \
   --receipt /private/verification-receipt.json
 ```
 
-状态检查用于恢复和方法切换后的证据复用，不重新执行测试。工具发现候选、契约或工具身份变化时，旧结果过期；评估影响并运行必要的新验证（可使用 `--replace-stale` 原子刷新已验证为过期的旧回执，或另选新回执路径）。命令在新临时副本中运行；不能依赖父仓库、个人安装包或私人缓存提供候选缺失内容。Git 候选按语义 index（`ls-files --stage -z`）绑定，因此只读 `git status` 刷新 stat-cache 不会误废回执。外部可执行文件与声明依赖采用流式 SHA-256，不受 64 MiB 单候选文件上限阻断。
+状态检查用于恢复和方法切换后的证据复用，不重新执行测试。工具发现候选、契约或工具身份变化时，旧结果过期；评估影响并运行必要的新验证（可使用 `--replace-stale` 原子刷新已验证为过期的旧回执，或另选新回执路径）。过期时 `status` 摘要返回 `stale_reasons`、`candidate_diff` 及缓存清理提示（如仅 `__pycache__`/`.pytest_cache`/`.DS_Store` 导致过期），并直接透传 `scanner_coverage_limited_by` 与 `remaining_human_review`。命令在新临时副本中运行；不能依赖父仓库、个人安装包或私人缓存提供候选缺失内容。Git 候选按语义 index（`ls-files --stage -z`）绑定，因此只读 `git status` 刷新 stat-cache 不会误废回执。外部可执行文件与声明依赖采用流式 SHA-256，不受 64 MiB 单候选文件上限阻断。可在契约 `inspection` 中配置 `ack_file` 与 `terms_file`（均须位于候选之外）。
 
 `fresh` 的范围是候选、契约、两个引擎源码、当前 Python、实际 Git 程序、直接执行程序、绝对文件实参及显式列出的外部文件；它不证明整个操作系统、动态安装包、远端服务或硬件环境相同。把重要的外部文件加入可选 `dependencies` 数组（绝对文件路径，保持私有），环境有其他实质变化时新建回执并重新验证。路径嵌在代码字符串或由程序动态读取的依赖需要调用者识别，工具无法静态穷举。
 

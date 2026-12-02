@@ -471,6 +471,85 @@ class VerificationTests(unittest.TestCase):
         ack.write_text(json.dumps({'schema': 'openbound-ack/1', 'reviewed_binaries': []}))
         self.assertFalse(v.status(self.candidate, self.contract, self.receipt)['fresh'])
 
+    def test_summary_surfaces_coverage_gaps_and_human_review_note(self):
+        self.inspector.stop()
+        self.git(self.candidate, 'init', '-q')
+        self.git(self.candidate, 'config', 'user.name', 'Test')
+        self.git(self.candidate, 'config', 'user.email', 'test@example.invalid')
+        (self.candidate / 'asset.bin').write_bytes(b'\x00bin')
+        self.git(self.candidate, 'add', 'README.md', 'asset.bin')
+        self.git(self.candidate, 'commit', '-q', '-m', 'add bin')
+        self.plan()
+        summary = self.run_check(False)
+        self.assertIn('working-tree.binary', summary['scanner_coverage_limited_by'])
+        self.assertIn('working-tree.binary', summary['remaining_human_review'])
+
+    def test_status_reports_stale_reasons_and_ephemeral_cache_hint(self):
+        self.plan()
+        self.run_check(False)
+        cache_dir = self.candidate / '__pycache__'
+        cache_dir.mkdir()
+        (cache_dir / 'mod.cpython-313.pyc').write_bytes(b'cache')
+        stale = v.status(self.candidate, self.contract, self.receipt)
+        self.assertFalse(stale['fresh'])
+        self.assertEqual(stale['stale_reasons'], ['candidate_changed'])
+        self.assertTrue(stale['candidate_diff']['only_ephemeral_cache'])
+        self.assertIn('__pycache__', stale['candidate_diff']['cache_hint'])
+
+        (self.candidate / 'shortcut').symlink_to('README.md')
+        sym_cli = subprocess.run(
+            [sys.executable, str(SCRIPT), 'status', '--candidate', str(self.candidate),
+             '--contract', str(self.contract), '--receipt', str(self.receipt)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(sym_cli.returncode, 2)
+        sym_err = json.loads(sym_cli.stdout)
+        self.assertEqual(sym_err['error'], 'candidate_contains_symlink')
+        self.assertEqual(sym_err['detail']['path'], 'shortcut')
+        (self.candidate / 'shortcut').unlink()
+        os.mkfifo(self.candidate / 'pipe')
+        fifo_cli = subprocess.run(
+            [sys.executable, str(SCRIPT), 'status', '--candidate', str(self.candidate),
+             '--contract', str(self.contract), '--receipt', str(self.receipt)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(fifo_cli.returncode, 2)
+        fifo_err = json.loads(fifo_cli.stdout)
+        self.assertEqual(fifo_err['error'], 'candidate_contains_nonordinary_file')
+        self.assertEqual(fifo_err['detail']['path'], 'pipe')
+        self.assertEqual(fifo_err['detail']['kind'], 'fifo')
+
+    def test_contract_terms_file_runs_custom_terms_and_invalidates_on_change(self):
+        self.inspector.stop()
+        self.git(self.candidate, 'init', '-q')
+        self.git(self.candidate, 'config', 'user.name', 'Test')
+        self.git(self.candidate, 'config', 'user.email', 'test@example.invalid')
+        (self.candidate / 'README.md').write_text('Runs on homelab.internal\n')
+        self.git(self.candidate, 'add', 'README.md')
+        self.git(self.candidate, 'commit', '-q', '-m', 'add term')
+
+        inside_terms = self.candidate / 'terms.txt'
+        inside_terms.write_text('homelab.internal\n')
+        self.contract.write_text(json.dumps({
+            'schema': v.SCHEMA, 'checks': [],
+            'inspection': {'candidate_mode': 'both', 'terms_file': str(inside_terms)},
+        }))
+        self.error('private_state_inside_candidate', lambda: self.run_check(False))
+        inside_terms.unlink()
+
+        terms = self.base / 'terms.txt'
+        terms.write_text('homelab.internal\n')
+        self.contract.write_text(json.dumps({
+            'schema': v.SCHEMA, 'checks': [],
+            'inspection': {'candidate_mode': 'both', 'terms_file': str(terms)},
+        }))
+        result = self.run_check(False)
+        self.assertGreaterEqual(result['scanner_findings'], 1)
+        receipt = json.loads(self.receipt.read_text())
+        self.assertTrue(any(f['rule_id'] == 'custom.private-term' for f in receipt['inspection']['findings']))
+        terms.write_text('other.internal\n')
+        self.assertFalse(v.status(self.candidate, self.contract, self.receipt)['fresh'])
+
 
 if __name__ == "__main__":
     unittest.main()

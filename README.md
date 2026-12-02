@@ -84,14 +84,27 @@ See the [editable architecture and exports](docs/architecture.md), or the [Chine
 | Tool | Purpose | Evidence limit |
 | --- | --- | --- |
 | `project_candidate.py` | Explicit selection and exact replacements into a new or explicitly updated (`--update`) isolated candidate; receipts and recovery | Protects source and refuses unreviewed drift; does not judge meaning or grant permission |
-| `inspect_public_candidate.py` | Selected worktree, index, ref, history, metadata inspection and hash-bound `--ack-file` | Reports rules and coverage gaps; LFS pointers do not cover payloads; no safety certification |
-| `verify_public_work.py` | Reviewed checks in disposable copies, mechanism witnesses, semantic Git index binding and `--replace-stale` receipt refresh | Minimal environment and bounded output; no OS or network sandbox |
+| `inspect_public_candidate.py` | Selected worktree, index, ref, history, metadata inspection, project-specific private terms (`--terms-file`) and hash-bound `--ack-file` | Reports rules, coverage gaps and `remaining_human_review`; LFS pointers do not cover payloads; no safety certification |
+| `verify_public_work.py` | Reviewed checks in disposable copies, mechanism witnesses, semantic Git index binding, stale/cache diagnostics and `--replace-stale` | Minimal environment and bounded output; no OS or network sandbox |
+
+Most common commands (keep plans, `--terms-file`, `--ack-file`, contracts and receipts **outside** the candidate; local `git clone` repositories work directly without `--no-local`):
 
 ```bash
-python3 skills/openbound/scripts/project_candidate.py inventory --source /absolute/source
+# 1. Propose tracked files from a private repository for review
+python3 -B skills/openbound/scripts/project_candidate.py inventory --source /absolute/source
+
+# 2. Scan working tree, staged index, HEAD ref and reachable history (plus project-specific private terms)
+python3 -B skills/openbound/scripts/inspect_public_candidate.py \
+  --repo /absolute/public-candidate --candidate both --candidate-ref HEAD --history-ref HEAD \
+  --terms-file /absolute/private/terms.txt --json
+
+# 3. Run reviewed checks in disposable copies and bind evidence to the candidate
+python3 -B skills/openbound/scripts/verify_public_work.py check \
+  --candidate /absolute/public-candidate --contract /absolute/private/verification.json \
+  --receipt /absolute/private/verification-receipt.json --execute-reviewed
 ```
 
-Inventory proposes tracked files for review. Read the [tool contracts](skills/openbound/references/continuation-and-tools.md) and [examples](examples/) before materializing or executing checks. A projection plan should include everything needed for the public candidate's promised use.
+`inventory` only proposes tracked files and `--terms-file` accepts a newline-separated private list of project domains, codenames or nicknames (kept outside the candidate; never echoed in reports). Read the [tool contracts](skills/openbound/references/continuation-and-tools.md) and [examples](examples/) before materializing or executing checks. A projection plan should include everything needed for the public candidate's promised use.
 
 ## Development and evidence
 

@@ -12,13 +12,13 @@ skill-validate skills/openbound
 git diff --check
 ```
 
-完整 source gate 包含 **171 项 unittest**（含 11 项保留基线扫描用例、4 项端到端确定性场景以及投影/扫描/验证/宿主辅助/试验回归），同时检查结构、本地链接、异地完整 Skill 的三个 CLI 入口与 Skill authoring 规范。验证日志与位置绑定回执留在仓库外。
+完整 source gate 包含 **176 项 unittest**（含 11 项保留基线扫描用例、4 项端到端确定性场景以及投影/扫描/验证/宿主辅助/试验回归），同时检查结构、本地链接、异地完整 Skill 的三个 CLI 入口与 Skill authoring 规范。验证日志与位置绑定回执留在仓库外。
 
 核心验证覆盖：
 
 - **投影与更新边界**：显式选择、按预期次数的字面替换、幂等无改回执、`--update` 安全原地更新（先核验旧候选无外部漂移）、常规硬链接读取、外部别名解析与内部 `O_NOFOLLOW` 拒绝。
-- **扫描覆盖与精确豁免**：工作树/index/ref/history 四类表面、commit/annotated-tag metadata、shallow 边界与 LFS 指针界定、`pull_request_target` 与常见凭据模式，以及按 `path + sha256` 绑定的 `--ack-file`（内容变动自动失效）。
-- **验证运行器与语义索引**：独立临时副本执行、最小隔离环境变量、可选 `execution_path` 与外部大二进制流式哈希、语义 Git index（`ls-files --stage -z`）绑定（只读 `git status` 不误废回执），以及 `--replace-stale` 原子刷新。
+- **扫描覆盖与精确豁免**：工作树/index/ref/history 四类表面、commit/annotated-tag metadata、shallow 边界与 LFS 指针界定、`pull_request_target` 与常见凭据模式、项目专属私人词表 `--terms-file`（命中仅报 `custom.private-term` 且不回显原文）、按 `path + sha256` 绑定的 `--ack-file`（内容变动自动失效），以及通俗易懂的 `remaining_human_review` 提示。
+- **验证运行器与语义索引**：独立临时副本执行、最小隔离环境变量、可选 `execution_path` 与外部大二进制流式哈希、语义 Git index（`ls-files --stage -z`）绑定（只读 `git status` 不误废回执）、`stale_reasons` / 缓存差异提示与非普通文件定位诊断、以及 `--replace-stale` 原子刷新。
 - **跨 Host 安装与试验夹具**：七种 Host 配置路径、`install` / `update` / `doctor`、目录权限兼容（`0o755`/`0o700`）、A/B/C/D/N9 任务准备、semantic index 保护与恢复身份核对。
 
 `tools/host_trials.py` 不调用模型，不安装 Host。`assess` 默认只读；A/D 的固定执行检查仍须显式开启 `--execute-reviewed` 并审查候选代码，运行器不提供 OS 或网络沙箱。

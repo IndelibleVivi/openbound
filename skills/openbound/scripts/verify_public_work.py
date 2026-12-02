@@ -27,21 +27,38 @@ import time
 
 SCHEMA = "openbound-verification/1"
 RECEIPT_SCHEMA = "openbound-verification-receipt/1"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_TREE_BYTES = 256 * 1024 * 1024
 MAX_OUTPUT_BYTES = 1024 * 1024
 MAX_RECEIPT_BYTES = 16 * 1024 * 1024
 ID = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
+CACHE_PATH_PARTS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
+CACHE_FILENAMES = {".DS_Store"}
 
 
 class WorkError(Exception):
-    """A fixed, non-sensitive diagnostic code."""
+    """A fixed, non-sensitive diagnostic code with optional safe metadata."""
 
-    def __init__(self, code: str, exit_code: int = 2):
+    def __init__(self, code: str, exit_code: int = 2, detail: dict | None = None):
         super().__init__(code)
         self.code = code
         self.exit_code = exit_code
+        self.detail = detail
+
+
+def _is_ephemeral_cache(rel: str) -> bool:
+    parts = rel.split("/")
+    name = parts[-1]
+    return (any(part in CACHE_PATH_PARTS for part in parts)
+            or name in CACHE_FILENAMES
+            or name.endswith((".pyc", ".pyo")))
+
+
+def _safe_rel_diag(rel: str) -> str:
+    if len(rel) > 256 or any(ord(ch) < 32 or ord(ch) == 127 for ch in rel):
+        return "redacted:" + digest(rel.encode("utf-8", errors="replace"))
+    return rel
 
 
 def canonical(value) -> bytes:
@@ -206,13 +223,25 @@ def snapshot_tree(root: Path) -> dict:
                 info = path.lstat()
                 rel = path.relative_to(root).as_posix()
                 if stat.S_ISLNK(info.st_mode):
-                    raise WorkError("candidate_contains_symlink")
+                    raise WorkError("candidate_contains_symlink", detail={
+                        "path": _safe_rel_diag(rel),
+                        "kind": "symlink",
+                        "hint": "Remove or replace symlinks inside the candidate directory.",
+                    })
                 mode = stat.S_IMODE(info.st_mode)
                 if stat.S_ISDIR(info.st_mode):
                     entries.append({"path": rel, "kind": "directory", "mode": mode})
                     continue
                 if not stat.S_ISREG(info.st_mode):
-                    raise WorkError("candidate_contains_nonordinary_file")
+                    kind_label = ("fifo" if stat.S_ISFIFO(info.st_mode) else
+                                  "socket" if stat.S_ISSOCK(info.st_mode) else
+                                  "device" if (stat.S_ISBLK(info.st_mode) or stat.S_ISCHR(info.st_mode)) else
+                                  "special")
+                    raise WorkError("candidate_contains_nonordinary_file", detail={
+                        "path": _safe_rel_diag(rel),
+                        "kind": kind_label,
+                        "hint": "Remove special files (FIFO/socket/device) from the candidate directory.",
+                    })
                 total += info.st_size
                 if info.st_size > MAX_FILE_BYTES or total > MAX_TREE_BYTES:
                     raise WorkError("candidate_exceeds_verification_budget")
@@ -310,7 +339,7 @@ def load_contract(path: Path) -> tuple[dict, str]:
             raise WorkError("invalid_witness_relation")
     inspection = data.get("inspection", {})
     if not isinstance(inspection, dict) or set(inspection) - {
-        "candidate_mode", "candidate_ref", "history_ref", "max_bytes", "ack_file"
+        "candidate_mode", "candidate_ref", "history_ref", "max_bytes", "ack_file", "terms_file"
     }:
         raise WorkError("invalid_inspection")
     if inspection.get("candidate_mode", "both") not in {
@@ -320,11 +349,12 @@ def load_contract(path: Path) -> tuple[dict, str]:
     for ref in ("candidate_ref", "history_ref"):
         if ref in inspection and (not isinstance(inspection[ref], str) or not inspection[ref]):
             raise WorkError("invalid_inspection_ref")
-    if "ack_file" in inspection:
-        ack = inspection["ack_file"]
-        if (not isinstance(ack, str) or not os.path.isabs(ack) or "\0" in ack
-                or ".." in Path(ack).parts or len(ack) > 8192):
-            raise WorkError("invalid_inspection")
+    for key in ("ack_file", "terms_file"):
+        if key in inspection:
+            val = inspection[key]
+            if (not isinstance(val, str) or not os.path.isabs(val) or "\0" in val
+                    or ".." in Path(val).parts or len(val) > 8192):
+                raise WorkError("invalid_inspection")
     size = inspection.get("max_bytes", 2_000_000)
     if type(size) is not int or not 1 <= size <= MAX_FILE_BYTES:
         raise WorkError("invalid_inspection_budget")
@@ -392,9 +422,10 @@ def execution_identity(contract: dict, candidate: Path) -> dict:
                 observe(arg, command["id"] + ":absolute-argument:" + str(index))
     for index, path in enumerate(contract.get("dependencies", [])):
         observe(path, "declared-dependency:" + str(index))
-    ack_file = contract.get("inspection", {}).get("ack_file")
-    if ack_file:
-        observe(ack_file, "inspection:ack_file")
+    for key in ("ack_file", "terms_file"):
+        path_val = contract.get("inspection", {}).get(key)
+        if path_val:
+            observe(path_val, f"inspection:{key}")
     return {"records": records, "python_version": sys.version,
             "platform": sys.platform,
             "execution_path_sha256": digest(execution_path(contract).encode()),
@@ -533,11 +564,13 @@ def _invoke_inspection(candidate: Path, settings: dict) -> dict:
     try:
         spec.loader.exec_module(module)
         ack_path = Path(settings["ack_file"]) if settings.get("ack_file") else None
+        terms_path = Path(settings["terms_file"]) if settings.get("terms_file") else None
         return module.inspect(candidate, history_ref=settings.get("history_ref"),
                               candidate_ref=settings.get("candidate_ref"),
                               candidate_mode=settings.get("candidate_mode", "both"),
                               max_bytes=settings.get("max_bytes", 2_000_000),
-                              ack_file=ack_path)
+                              ack_file=ack_path,
+                              terms_file=terms_path)
     except Exception:
         raise WorkError("inspection_failed") from None
     finally:
@@ -590,22 +623,72 @@ def run_inspection(candidate: Path, settings: dict) -> dict:
             raise WorkError("disposable_inspection_index_failed") from None
 
 
-def summarize(receipt: dict, fresh: bool, reused: bool = False) -> dict:
+def _diff_tree_entries(expected_entries: list, current_entries: list) -> dict:
+    expected_map = {(e["path"], e["kind"]): e for e in expected_entries}
+    current_map = {(e["path"], e["kind"]): e for e in current_entries}
+    added = sorted(_safe_rel_diag(k[0]) for k in current_map.keys() - expected_map.keys())
+    removed = sorted(_safe_rel_diag(k[0]) for k in expected_map.keys() - current_map.keys())
+    modified = sorted(_safe_rel_diag(k[0]) for k in expected_map.keys() & current_map.keys()
+                      if expected_map[k] != current_map[k])
+    raw_changed = ([k[0] for k in current_map.keys() - expected_map.keys()]
+                   + [k[0] for k in expected_map.keys() - current_map.keys()]
+                   + [k[0] for k in expected_map.keys() & current_map.keys()
+                      if expected_map[k] != current_map[k]])
+    only_cache = bool(raw_changed) and all(_is_ephemeral_cache(p) for p in raw_changed)
+    diff = {
+        "added": added[:20],
+        "removed": removed[:20],
+        "modified": modified[:20],
+        "truncated": len(added) > 20 or len(removed) > 20 or len(modified) > 20,
+        "only_ephemeral_cache": only_cache,
+    }
+    if only_cache:
+        diff["cache_hint"] = (
+            "Only ephemeral cache files (__pycache__, .pytest_cache, .DS_Store) differ; "
+            "remove them or run Python with -B / PYTHONDONTWRITEBYTECODE=1 to restore freshness."
+        )
+    return diff
+
+
+def _default_human_review_note(inspection: dict) -> str:
+    note = inspection.get("remaining_human_review")
+    if isinstance(note, str) and note:
+        return note
+    findings = inspection.get("findings", [])
+    gaps = inspection.get("coverage_limited_by", [])
+    if findings:
+        return "Review listed scanner findings before publishing."
+    if gaps:
+        return ("No rule matches on observed text surfaces, but coverage is incomplete ("
+                + ", ".join(gaps) + "). Review skipped items and project-specific terms/rights.")
+    return ("No built-in rule matches on selected text surfaces. Remaining human checks: "
+            "project-specific private terms, semantics, rights, and unselected surfaces.")
+
+
+def summarize(receipt: dict, fresh: bool, reused: bool = False,
+              stale_reasons: list[str] | None = None, candidate_diff: dict | None = None) -> dict:
     checks = receipt["checks"]
     witnesses = receipt["witnesses"]
     passed = all(c["passed"] for c in checks) and all(w["passed"] for w in witnesses)
     inspection = receipt["inspection"]
-    return {"schema": "openbound-verification-summary/1", "fresh": fresh,
-            "reused": reused, "candidate_sha256": receipt["candidate"]["sha256"],
-            "executed_checks": len(checks), "failed_checks": sum(not c["passed"] for c in checks),
-            "failed_witnesses": sum(not w["passed"] for w in witnesses),
-            "all_requested_checks_passed": passed if checks else None,
-            "scanner_findings": len(inspection.get("findings", [])),
-            "scanner_selected_surfaces_exhausted": inspection.get("scan_complete", False),
-            "publication_ready": False,
-            "freshness_scope": "candidate-contract-engines-direct-executables-declared-files",
-            "ambient_environment": "not_attested",
-            "claim": "observed_local_checks_only" if fresh else "stale_evidence"}
+    summary = {"schema": "openbound-verification-summary/1", "fresh": fresh,
+               "reused": reused, "candidate_sha256": receipt["candidate"]["sha256"],
+               "executed_checks": len(checks), "failed_checks": sum(not c["passed"] for c in checks),
+               "failed_witnesses": sum(not w["passed"] for w in witnesses),
+               "all_requested_checks_passed": passed if checks else None,
+               "scanner_findings": len(inspection.get("findings", [])),
+               "scanner_selected_surfaces_exhausted": inspection.get("scan_complete", False),
+               "scanner_coverage_limited_by": inspection.get("coverage_limited_by", []),
+               "remaining_human_review": _default_human_review_note(inspection),
+               "publication_ready": False,
+               "freshness_scope": "candidate-contract-engines-direct-executables-declared-files",
+               "ambient_environment": "not_attested",
+               "claim": "observed_local_checks_only" if fresh else "stale_evidence"}
+    if not fresh and stale_reasons:
+        summary["stale_reasons"] = stale_reasons
+    if not fresh and candidate_diff:
+        summary["candidate_diff"] = candidate_diff
+    return summary
 
 
 def validate_receipt(data: dict, contract: dict):
@@ -663,28 +746,40 @@ def _locations(candidate: Path, contract_path: Path, receipt_path: Path):
     return candidate, contract_path, receipt_path
 
 
+def _check_outside_controls(contract: dict, candidate: Path) -> None:
+    for key in ("ack_file", "terms_file"):
+        path_val = contract.get("inspection", {}).get(key)
+        if path_val:
+            _outside(_resolve_parent(Path(path_val)), candidate)
+
+
 def status(candidate: Path, contract_path: Path, receipt_path: Path) -> dict:
     candidate, contract_path, receipt_path = _locations(candidate, contract_path, receipt_path)
     contract, contract_sha = load_contract(contract_path)
-    ack_file = contract.get("inspection", {}).get("ack_file")
-    if ack_file:
-        _outside(_resolve_parent(Path(ack_file)), candidate)
+    _check_outside_controls(contract, candidate)
     receipt, _ = read_json(receipt_path, MAX_RECEIPT_BYTES)
     validate_receipt(receipt, contract)
-    fresh = (receipt["candidate"]["sha256"] == snapshot_tree(candidate)["sha256"]
-             and receipt["contract_sha256"] == contract_sha
-             and receipt["tools"] == tool_identity()
-             and receipt.get("execution_identity") == execution_identity(contract, candidate))
-    return summarize(receipt, fresh)
+    current_tree = snapshot_tree(candidate)
+    stale_reasons = []
+    candidate_diff = None
+    if receipt["candidate"]["sha256"] != current_tree["sha256"]:
+        stale_reasons.append("candidate_changed")
+        candidate_diff = _diff_tree_entries(receipt["candidate"].get("entries", []), current_tree["entries"])
+    if receipt["contract_sha256"] != contract_sha:
+        stale_reasons.append("contract_changed")
+    if receipt["tools"] != tool_identity():
+        stale_reasons.append("tool_changed")
+    if receipt.get("execution_identity") != execution_identity(contract, candidate):
+        stale_reasons.append("execution_identity_changed")
+    fresh = not stale_reasons
+    return summarize(receipt, fresh, stale_reasons=stale_reasons, candidate_diff=candidate_diff)
 
 
 def check(candidate: Path, contract_path: Path, receipt_path: Path,
           execute_reviewed: bool = False, replace_stale: bool = False) -> dict:
     candidate, contract_path, receipt_path = _locations(candidate, contract_path, receipt_path)
     contract, contract_sha = load_contract(contract_path)
-    ack_file = contract.get("inspection", {}).get("ack_file")
-    if ack_file:
-        _outside(_resolve_parent(Path(ack_file)), candidate)
+    _check_outside_controls(contract, candidate)
     replacing = False
     if receipt_path.exists() or receipt_path.is_symlink():
         previous = status(candidate, contract_path, receipt_path)
@@ -806,7 +901,10 @@ def main(argv=None) -> int:
             return 3
         return 1 if result["all_requested_checks_passed"] is False else 0
     except WorkError as error:
-        print(json.dumps({"error": error.code, "publication_ready": False}))
+        payload = {"error": error.code, "publication_ready": False}
+        if error.detail is not None:
+            payload["detail"] = error.detail
+        print(json.dumps(payload, sort_keys=True))
         return error.exit_code
     except Exception:
         # Do not leak raw exceptions/paths/subprocess text through the public CLI.

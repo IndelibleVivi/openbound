@@ -458,6 +458,56 @@ class ScannerRegressions(unittest.TestCase):
         self.assertEqual(retriggered.returncode, 1)
         self.assertTrue(any(f["path"] == "docs/note.md" for f in json.loads(retriggered.stdout)["findings"]))
 
+    def test_terms_file_flags_private_terms_across_tree_history_metadata_and_redacts_paths(self) -> None:
+        domain = "my-home-lab.internal"
+        codename = "ProjectNightjar"
+        nickname = "MochiCat"
+        self.write("notes.txt", f"Endpoint: https://{domain}/api\n")
+        self.commit(f"Add {codename} baseline")
+        self.git("tag", "-a", "v-term", "-m", f"Tagged by {nickname}")
+        self.write("notes.txt", "clean now\n")
+        self.write(f"{codename}-draft.md", "body\n")
+        self.commit("Cleanup")
+        terms = self.base / "terms.txt"
+        terms.write_text(f"# Project-specific private terms\n\n{domain}\n{codename}\n{nickname}\n", encoding="utf-8")
+
+        result = self.run_scan("--candidate-ref", "v-term", "--history-ref", "v-term", "--terms-file", str(terms))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        combined = result.stdout + result.stderr
+        for secret_term in (domain, codename, nickname):
+            self.assertNotIn(secret_term, combined)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["rules"]["custom_terms_count"], 3)
+        self.assertEqual(report["rules"]["terms_sha256"], hashlib.sha256(terms.read_bytes()).hexdigest())
+        custom = [item for item in report["findings"] if item["rule_id"] == "custom.private-term"]
+        scopes = {item["scope"] for item in custom}
+        self.assertTrue({"working-tree", "index", "ref", "ref-metadata", "history", "history-metadata"} <= scopes)
+        self.assertTrue(any(item["path"].startswith("redacted:") for item in custom))
+
+        short_terms = self.base / "short.txt"
+        short_terms.write_text("x\n", encoding="utf-8")
+        self.assertEqual(self.run_scan("--terms-file", str(short_terms)).returncode, 2)
+        link_terms = self.base / "terms-link.txt"
+        link_terms.symlink_to(terms)
+        self.assertEqual(self.run_scan("--terms-file", str(link_terms)).returncode, 2)
+
+    def test_zero_findings_and_coverage_gaps_include_plain_language_human_review_note(self) -> None:
+        clean_report = self.report()
+        self.assertIn("--terms-file", clean_report["remaining_human_review"])
+        terms = self.base / "terms.txt"
+        terms.write_text("internal-codename\n", encoding="utf-8")
+        with_terms = self.report("--terms-file", str(terms))
+        self.assertIn("No built-in or custom-term matches", with_terms["remaining_human_review"])
+        (self.repo / "img.bin").write_bytes(b"\x00binary")
+        self.commit("add binary")
+        gap_report = self.report()
+        self.assertIn("working-tree.binary", gap_report["remaining_human_review"])
+        human = subprocess.run(
+            [sys.executable, str(SCRIPT), "--repo", str(self.repo)],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("remaining_human_review:", human.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

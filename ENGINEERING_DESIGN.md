@@ -156,7 +156,7 @@ claims.publication_ready = false
 供直接程序和其子程序一致使用。拒绝空项、相对路径、`..`、NUL 和含 PATH 分隔符
 的项；不继承整个 Host 环境。执行身份绑定该路径的摘要与直接程序字节，动态包和
 子程序仍需显式 `dependencies` 或重新验证。旧契约省略此项时保留原有最小 PATH。
-验证器版本为 1.2.0，现有协议版本不变，旧运行证据按引擎身份正常失效。支持 `--replace-stale` 原子刷新已验证过期的旧回执，以及在 `inspection.ack_file` 中引用按 SHA-256 绑定的已审阅确认文件。
+验证器版本为 1.3.0，现有协议版本不变，旧运行证据按引擎身份正常失效。支持 `--replace-stale` 原子刷新已验证过期的旧回执，在 `inspection` 中引用候选外的 `ack_file`（按 SHA-256 绑定）与 `terms_file`（项目专属私人词表），并在 `status` 过期时输出 `stale_reasons`、`candidate_diff` 与缓存清理提示，同时透传 `scanner_coverage_limited_by` 与 `remaining_human_review`。
 
 候选、契约、回执及源树外部的父目录/工作区别名在拒绝 `..` 后解析，使 macOS 默认 `/tmp` 等路径可直接工作；内部文件树遍历与直接 JSON 控制文件读取仍严格保持 `O_NOFOLLOW`，常规硬链接（如本地 `git clone` 对象）可按内容读取。`verify_public_work.py` 的树快照通过 `git ls-files --stage -z` 对 `.git/index` 做语义绑定并忽略易变的 stat-cache/reflog 字节；外部可执行文件与声明依赖采用流式 SHA-256，不受 64 MiB 单候选文件上限限制。
 

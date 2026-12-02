@@ -87,16 +87,27 @@ Agent 负责完整成果，三个工具承担具体的机械检查。图的解�
 | 工具 | 完成什么 | 证据边界 |
 | --- | --- | --- |
 | `project_candidate.py` | 显式选择与精确替换，隔离新候选或显式 `--update` 更新、私人回执、重放与中断恢复 | 保护原件，拒绝未审漂移；不作语义改写或授权判断 |
-| `inspect_public_candidate.py` | 检查选定工作树、index、ref、history、metadata 与按 SHA-256 绑定的 `--ack-file` | 返回身份、规则与覆盖缺口；LFS 指针不等于 payload；不认证安全 |
-| `verify_public_work.py` | 在临时副本执行已审查的检查，比较机制见证，语义 Git 索引绑定与 `--replace-stale` 刷新 | 最小环境与有界输出；没有 OS 或网络沙箱，不能执行未经授权的代码 |
+| `inspect_public_candidate.py` | 检查选定工作树、index、ref、history、metadata，支持自定义私人词表（`--terms-file`）与 `--ack-file` | 返回命中、覆盖缺口与 `remaining_human_review`；LFS 指针不等于 payload；不认证安全 |
+| `verify_public_work.py` | 在临时副本执行已审查的检查，比较机制见证，语义 Git 索引绑定、漂移/缓存诊断与 `--replace-stale` 刷新 | 最小环境与有界输出；没有 OS 或网络沙箱，不能执行未经授权的代码 |
 
-例如，投影之前先获取待审选择清单：
+最常用的三条完整命令（计划、`--terms-file`、`--ack-file`、契约与回执都放候选之外；本地 `git clone` 副本可直接检查，无需 `--no-local`）：
 
 ```bash
-python3 skills/openbound/scripts/project_candidate.py inventory --source /absolute/source
+# 1. 从私人源生成待审文件清单
+python3 -B skills/openbound/scripts/project_candidate.py inventory --source /absolute/source
+
+# 2. 一次扫描工作树、index、HEAD 提交与可达历史（可选传入项目专属私人词表）
+python3 -B skills/openbound/scripts/inspect_public_candidate.py \
+  --repo /absolute/public-candidate --candidate both --candidate-ref HEAD --history-ref HEAD \
+  --terms-file /absolute/private/terms.txt --json
+
+# 3. 在临时副本执行已审查的测试/见证并将结果绑定当前候选
+python3 -B skills/openbound/scripts/verify_public_work.py check \
+  --candidate /absolute/public-candidate --contract /absolute/private/verification.json \
+  --receipt /absolute/private/verification-receipt.json --execute-reviewed
 ```
 
-`inventory` 只提议 tracked 文件，返回 envelope 中的 `plan` 仍需审查。完整参数、JSON 契约、退出码和恢复语义见 [工具说明](skills/openbound/references/continuation-and-tools.md)，示例配置在 [examples/](examples/)。候选必须包含全部必要行为，不能把示例选择清单当作完整项目的裁剪要求。
+`inventory` 只提议 tracked 文件；`--terms-file` 接受每行一个的私人域名、内部代号或昵称列表（不进入候选，命中时仅报 `custom.private-term`，不回显原文）。完整参数、JSON 契约、退出码和恢复语义见 [工具说明](skills/openbound/references/continuation-and-tools.md)，示例配置在 [examples/](examples/)。候选必须包含全部必要行为，不能把示例选择清单当作完整项目的裁剪要求。
 
 ## 开发与验证
 
