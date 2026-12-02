@@ -34,11 +34,11 @@ The prepared public work contains:
 Inspect the generated work without installing a Skill or calling a model. With Python 3.10+, Git and POSIX available, run from a reviewed checkout:
 
 ```bash
-run_root="$(python3 -c 'from pathlib import Path; import tempfile; print(Path(tempfile.mkdtemp(prefix="openbound-")).resolve())')"
-TMPDIR="$run_root" python3 -B tools/run_scenarios.py --workdir "$run_root/scenarios"
+run_root="$(mktemp -d /tmp/openbound-XXXXXX)"
+python3 -B tools/run_scenarios.py --workdir "$run_root/scenarios"
 ```
 
-Open `$run_root/scenarios/B/public-candidate/README.md` for the component and `$run_root/scenarios/C/public-candidate/README.md` for a research blueprint developed from unfinished notes. All four scenarios are generated in the temporary directory, with private working records kept beside their candidates. The script constructs these works deterministically; it does not demonstrate an agent choosing the right method. There is no controlled result here showing that OpenBound outperforms a direct prompt; see [evidence and limits](docs/validation.md).
+Open `$run_root/scenarios/B/public-candidate/README.md` for the component and `$run_root/scenarios/C/public-candidate/README.md` for a research blueprint developed from unfinished notes. All four deterministic scenarios are generated in the temporary directory with private working records kept beside their candidates; see [validation and limits](docs/validation.md) for what these fixtures do and do not cover.
 
 ## What can you bring?
 
@@ -63,7 +63,7 @@ python3 -B tools/host_support.py install --host claude-code --root /absolute/wor
 python3 -B tools/host_support.py doctor --host claude-code --root /absolute/work-project
 ```
 
-Select `codex`, `claude-code`, `opencode`, `pi`, `gemini-cli` or `cursor`. These are thin installation profiles over one canonical payload. See [installation](docs/installation.md) for reviewed refs, updates and native invocation, and [Host compatibility](docs/host-compatibility.md) for permissions and fallbacks. The complete unit is [skills/openbound](skills/openbound/SKILL.md).
+Select `codex`, `claude-code`, `opencode`, `pi`, `gemini-cli`, `cursor` or `antigravity`. Use `update` instead of `install` to refresh an existing OpenBound copy safely. These are thin installation profiles over one canonical payload. See [installation](docs/installation.md) for reviewed refs, updates and native invocation, and [Host compatibility](docs/host-compatibility.md) for permissions and fallbacks. The complete unit is [skills/openbound](skills/openbound/SKILL.md).
 
 In a compatible Agent Skills host, request:
 
@@ -83,9 +83,9 @@ See the [editable architecture and exports](docs/architecture.md), or the [Chine
 
 | Tool | Purpose | Evidence limit |
 | --- | --- | --- |
-| `project_candidate.py` | Explicit selection and exact replacements into a new isolated candidate; receipts and recovery | Protects source and refuses drift; does not judge meaning or grant permission |
-| `inspect_public_candidate.py` | Selected worktree, index, ref, history and metadata inspection | Reports rules and coverage gaps; LFS pointers do not cover payloads; no safety certification |
-| `verify_public_work.py` | Reviewed checks in disposable copies, mechanism witnesses and reusable evidence | Minimal environment and bounded output; no OS or network sandbox |
+| `project_candidate.py` | Explicit selection and exact replacements into a new or explicitly updated (`--update`) isolated candidate; receipts and recovery | Protects source and refuses unreviewed drift; does not judge meaning or grant permission |
+| `inspect_public_candidate.py` | Selected worktree, index, ref, history, metadata inspection and hash-bound `--ack-file` | Reports rules and coverage gaps; LFS pointers do not cover payloads; no safety certification |
+| `verify_public_work.py` | Reviewed checks in disposable copies, mechanism witnesses, semantic Git index binding and `--replace-stale` receipt refresh | Minimal environment and bounded output; no OS or network sandbox |
 
 ```bash
 python3 skills/openbound/scripts/project_candidate.py inventory --source /absolute/source
@@ -95,7 +95,7 @@ Inventory proposes tracked files for review. Read the [tool contracts](skills/op
 
 ## Development and evidence
 
-Python 3.10+, Git and POSIX are required. Windows is unsupported. Tools refuse symlinks, special files and symlink ancestors; resolve macOS temporary aliases to real paths. Clone `https://github.com/IndelibleVivi/openbound.git`, enter the checkout and run `python3 -B tools/validate.py`. This provider-neutral gate checks structure and links, all unittest scenarios, and three CLI entry points from a relocated complete Skill. Optional authoring validation: `skill-validate skills/openbound`.
+Python 3.10+, Git and POSIX are required. Windows is unsupported. Tools enforce `O_NOFOLLOW` inside source/candidate trees and on direct control JSON files while resolving external root/parent aliases (such as macOS `/tmp`). Clone `https://github.com/IndelibleVivi/openbound.git`, enter the checkout and run `python3 -B tools/validate.py`. This provider-neutral gate checks structure and links, all unittest scenarios, and three CLI entry points from a relocated complete Skill. Optional authoring validation: `skill-validate skills/openbound`.
 
 [Validation](docs/validation.md) separates deterministic tests, native Host inventory, source-directed Agent tasks and unverified activation layers. [Executable Host trials](evals/host-trials.md) prepare A/B/C/D tasks, a negative-trigger case, controls and continuation checks. Tests do not establish reader comprehension or real research effects.
 
@@ -107,6 +107,8 @@ Keep original private material, selection plans, reports and receipts private. S
 
 **No general public license is granted.** Source visibility is not an OSI open-source claim. MIT notices in synthetic fixtures apply only to those fixtures. Read [license status](LICENSE-STATUS.md) and [provenance](PROVENANCE.md).
 
+- [Current state](docs/current-state.md): source, remote, installation and CI status.
 - [Engineering design](ENGINEERING_DESIGN.md): ownership, protocols, recovery and limits.
+- [Validation and limits](docs/validation.md): deterministic checks, trials and coverage boundaries.
 - [Acceptance](evals/ACCEPTANCE.md): deterministic checks, Agent behavior and host activation.
 - [Contributor contract](AGENTS.md): canonical paths, privacy and verification.

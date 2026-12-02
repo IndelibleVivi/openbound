@@ -34,11 +34,11 @@ OpenBound 是装进现有 Agent 的一份 Skill。你仍然用自然语言提出
 不用安装 Skill，也不用调用模型，就能查看生成的作品。准备好 Python 3.10+、Git 和 POSIX 环境后，在已审查的 checkout 运行：
 
 ```bash
-run_root="$(python3 -c 'from pathlib import Path; import tempfile; print(Path(tempfile.mkdtemp(prefix="openbound-")).resolve())')"
-TMPDIR="$run_root" python3 -B tools/run_scenarios.py --workdir "$run_root/scenarios"
+run_root="$(mktemp -d /tmp/openbound-XXXXXX)"
+python3 -B tools/run_scenarios.py --workdir "$run_root/scenarios"
 ```
 
-打开 `$run_root/scenarios/B/public-candidate/README.md` 看独立组件，打开 `$run_root/scenarios/C/public-candidate/README.md` 看从未完成笔记发展出的研究蓝图。命令在临时目录生成全部四类场景，私人工作记录与候选分开保存。作品由脚本确定性构造，不能据此证明 Agent 会正确选方法；目前也没有受控结果证明 OpenBound 比直接 prompt 更好。证据边界见[验证记录](docs/validation.md)。
+打开 `$run_root/scenarios/B/public-candidate/README.md` 看独立组件，打开 `$run_root/scenarios/C/public-candidate/README.md` 看从未完成笔记发展出的研究蓝图。命令在临时目录生成全部四类确定性场景，私人工作记录与候选分开保存；这些夹具的覆盖边界见[验证与限制](docs/validation.md)。
 
 ## 可以带来什么？
 
@@ -64,7 +64,7 @@ python3 -B tools/host_support.py install --host claude-code --root /absolute/wor
 python3 -B tools/host_support.py doctor --host claude-code --root /absolute/work-project
 ```
 
-`--host` 可选 `codex`、`claude-code`、`opencode`、`pi`、`gemini-cli`、`cursor`，均复制同一份权威正文与资源。固定版本、更新与原生调用见 [安装指南](docs/installation.md)；权限和降级语义见 [跨 Host 契约](docs/host-compatibility.md)。检测不会修改 Host 配置，也不把文件存在视为激活成功。
+`--host` 可选 `codex`、`claude-code`、`opencode`、`pi`、`gemini-cli`、`cursor`、`antigravity`，均复制同一份权威正文与资源；更新已有安装使用 `update` 子命令。固定版本、更新与原生调用见 [安装指南](docs/installation.md)；权限和降级语义见 [跨 Host 契约](docs/host-compatibility.md)。检测不会修改 Host 配置，也不把文件存在视为激活成功。
 
 安装单元为 [skills/openbound/](skills/openbound/SKILL.md)。在支持 Agent Skills 的 Host 中加载它，例如：
 
@@ -86,9 +86,9 @@ Agent 负责完整成果，三个工具承担具体的机械检查。图的解�
 
 | 工具 | 完成什么 | 证据边界 |
 | --- | --- | --- |
-| `project_candidate.py` | 显式选择与精确替换，隔离新候选、私人回执、重放与中断恢复 | 保护原件，拒绝陌生目标与漂移；不作语义改写或授权判断 |
-| `inspect_public_candidate.py` | 检查选定工作树、index、ref、history 与 metadata | 返回身份、规则与覆盖缺口；LFS 指针不等于 payload；不认证安全 |
-| `verify_public_work.py` | 在临时副本执行已审查的检查，比较机制见证，绑定和复用证据 | 最小环境与有界输出；没有 OS 或网络沙箱，不能执行未经授权的代码 |
+| `project_candidate.py` | 显式选择与精确替换，隔离新候选或显式 `--update` 更新、私人回执、重放与中断恢复 | 保护原件，拒绝未审漂移；不作语义改写或授权判断 |
+| `inspect_public_candidate.py` | 检查选定工作树、index、ref、history、metadata 与按 SHA-256 绑定的 `--ack-file` | 返回身份、规则与覆盖缺口；LFS 指针不等于 payload；不认证安全 |
+| `verify_public_work.py` | 在临时副本执行已审查的检查，比较机制见证，语义 Git 索引绑定与 `--replace-stale` 刷新 | 最小环境与有界输出；没有 OS 或网络沙箱，不能执行未经授权的代码 |
 
 例如，投影之前先获取待审选择清单：
 
@@ -100,7 +100,7 @@ python3 skills/openbound/scripts/project_candidate.py inventory --source /absolu
 
 ## 开发与验证
 
-运行时使用 Python 3.10+ 标准库和 Git，安全文件系统操作要求 POSIX。工具拒绝 symlink 与特殊文件，路径的各级 ancestor 也必须是实体目录；macOS 的 `/tmp`、`/var` 等别名需要先解析为真实路径。Windows 目前不受支持。
+运行时使用 Python 3.10+ 标准库和 Git，安全文件系统操作要求 POSIX。工具在源/候选内部及直接控制文件上严格保持 `O_NOFOLLOW`，同时解析外部父目录/工作区别名（如 macOS `/tmp`），不再要求调用者手工转换临时路径。Windows 目前不受支持。
 
 开发者可先 `git clone https://github.com/IndelibleVivi/openbound.git`、进入 `openbound`，再运行 provider-neutral 验证入口：
 

@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import selectors
+import secrets
 import shutil
 import signal
 import stat
@@ -26,7 +27,7 @@ import time
 
 SCHEMA = "openbound-verification/1"
 RECEIPT_SCHEMA = "openbound-verification-receipt/1"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_TREE_BYTES = 256 * 1024 * 1024
 MAX_OUTPUT_BYTES = 1024 * 1024
@@ -67,11 +68,22 @@ def decode_json(data: bytes):
 
 
 def _absolute(path: Path) -> Path:
-    # Do not resolve a symlink (or collapse '..' through one) before checking it.
+    # Reject lexical '..' and NUL before resolving any external alias.
     value = os.fspath(path)
     if '\0' in value or '..' in Path(value).parts:
         raise WorkError("invalid_location")
     return Path(os.path.abspath(value))
+
+
+def _resolve_dir(path: Path) -> Path:
+    return Path(os.path.realpath(_absolute(path)))
+
+
+def _resolve_parent(path: Path) -> Path:
+    abs_path = _absolute(path)
+    if abs_path == Path("/"):
+        return abs_path
+    return Path(os.path.realpath(abs_path.parent)) / abs_path.name
 
 
 @contextmanager
@@ -100,14 +112,14 @@ def _directory(path: Path):
 
 
 def read_json(path: Path, limit: int = MAX_OUTPUT_BYTES):
-    path = _absolute(path)
+    path = _resolve_parent(path)
     descriptor = None
     try:
         with _directory(path.parent) as parent:
             descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                                  dir_fd=parent)
         before = os.fstat(descriptor)
-        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit:
+        if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
             raise WorkError("unsafe_or_oversize_json")
         chunks = []
         count = 0
@@ -142,25 +154,55 @@ def _outside(path: Path, candidate: Path):
     raise WorkError("private_state_inside_candidate")
 
 
-def snapshot_tree(root: Path) -> dict:
-    """Hash all files and empty directories, including .git if present.
+def _semantic_git_index(root: Path) -> dict:
+    git = shutil.which("git")
+    if not git:
+        raise WorkError("git_unavailable")
+    env = {"PATH": os.defpath, "HOME": os.devnull, "LC_ALL": "C", "LANG": "C",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1",
+           "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": ""}
+    try:
+        result = subprocess.run([git, "-C", str(root), "ls-files", "--stage", "-z"],
+                                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        raise WorkError("git_boundary_unverifiable") from None
+    if result.returncode:
+        raise WorkError("git_boundary_unverifiable")
+    return {"sha256": digest(result.stdout),
+            "entries": len([item for item in result.stdout.split(b"\0") if item])}
 
-    Symlinks, hardlinked regular files and special nodes are deliberately refused.
-    This detects ordinary drift, not adversarial concurrent mutation/ABA attacks.
+
+def snapshot_tree(root: Path) -> dict:
+    """Hash all files and empty directories, binding Git index semantically.
+
+    Symlinks and special nodes are deliberately refused. Hardlinked regular
+    files (such as local git clone objects) are hashed by content. Volatile
+    .git/index stat-cache and .git/logs bytes are excluded in favor of
+    semantic ls-files --stage bindings.
     """
+    root = _resolve_dir(root)
     if root.is_symlink() or not root.is_dir():
         raise WorkError("candidate_not_plain_directory")
-    root = _absolute(root)
     with _directory(root):
         pass
+    control = root / ".git"
+    has_git = control.is_dir() and not control.is_symlink()
+    if has_git:
+        validate_git_boundary(root)
     entries = []
     total = 0
     try:
         for current, dirs, files in os.walk(root, followlinks=False):
+            current_path = Path(current)
+            if has_git and current_path == control:
+                dirs[:] = [d for d in dirs if d != "logs"]
+                files[:] = [f for f in files if f != "index"]
             dirs.sort()
             files.sort()
             for name in dirs + files:
-                path = Path(current) / name
+                path = current_path / name
                 info = path.lstat()
                 rel = path.relative_to(root).as_posix()
                 if stat.S_ISLNK(info.st_mode):
@@ -169,7 +211,7 @@ def snapshot_tree(root: Path) -> dict:
                 if stat.S_ISDIR(info.st_mode):
                     entries.append({"path": rel, "kind": "directory", "mode": mode})
                     continue
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                if not stat.S_ISREG(info.st_mode):
                     raise WorkError("candidate_contains_nonordinary_file")
                 total += info.st_size
                 if info.st_size > MAX_FILE_BYTES or total > MAX_TREE_BYTES:
@@ -188,6 +230,10 @@ def snapshot_tree(root: Path) -> dict:
         raise
     except OSError:
         raise WorkError("candidate_unreadable") from None
+    if has_git:
+        sem = _semantic_git_index(root)
+        entries.append({"path": ".git/index#semantic", "kind": "git-index",
+                        "sha256": sem["sha256"], "entries": sem["entries"]})
     entries.sort(key=lambda x: x["path"])
     return {"scheme": "openbound-tree/1", "sha256": digest(canonical(entries)),
             "files": sum(e["kind"] == "file" for e in entries),
@@ -264,7 +310,7 @@ def load_contract(path: Path) -> tuple[dict, str]:
             raise WorkError("invalid_witness_relation")
     inspection = data.get("inspection", {})
     if not isinstance(inspection, dict) or set(inspection) - {
-        "candidate_mode", "candidate_ref", "history_ref", "max_bytes"
+        "candidate_mode", "candidate_ref", "history_ref", "max_bytes", "ack_file"
     }:
         raise WorkError("invalid_inspection")
     if inspection.get("candidate_mode", "both") not in {
@@ -274,6 +320,11 @@ def load_contract(path: Path) -> tuple[dict, str]:
     for ref in ("candidate_ref", "history_ref"):
         if ref in inspection and (not isinstance(inspection[ref], str) or not inspection[ref]):
             raise WorkError("invalid_inspection_ref")
+    if "ack_file" in inspection:
+        ack = inspection["ack_file"]
+        if (not isinstance(ack, str) or not os.path.isabs(ack) or "\0" in ack
+                or ".." in Path(ack).parts or len(ack) > 8192):
+            raise WorkError("invalid_inspection")
     size = inspection.get("max_bytes", 2_000_000)
     if type(size) is not int or not 1 <= size <= MAX_FILE_BYTES:
         raise WorkError("invalid_inspection_budget")
@@ -292,15 +343,23 @@ def execution_identity(contract: dict, candidate: Path) -> dict:
         resolved = Path(path).resolve()
         try:
             info = resolved.stat()
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE_BYTES:
+            if not stat.S_ISREG(info.st_mode):
                 raise WorkError("execution_dependency_unavailable")
-            data = resolved.read_bytes()
+            hasher = hashlib.sha256()
+            total_bytes = 0
+            with resolved.open("rb") as stream:
+                while True:
+                    chunk = stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    hasher.update(chunk)
+                    total_bytes += len(chunk)
             after = resolved.stat()
             if (info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (
                     after.st_size, after.st_mtime_ns, after.st_ctime_ns):
                 raise WorkError("execution_dependency_changed", 3)
             records.append({"role": role, "path_sha256": digest(str(resolved).encode()),
-                            "sha256": digest(data), "bytes": len(data),
+                            "sha256": hasher.hexdigest(), "bytes": total_bytes,
                             "mode": stat.S_IMODE(info.st_mode)})
         except WorkError:
             raise
@@ -333,6 +392,9 @@ def execution_identity(contract: dict, candidate: Path) -> dict:
                 observe(arg, command["id"] + ":absolute-argument:" + str(index))
     for index, path in enumerate(contract.get("dependencies", [])):
         observe(path, "declared-dependency:" + str(index))
+    ack_file = contract.get("inspection", {}).get("ack_file")
+    if ack_file:
+        observe(ack_file, "inspection:ack_file")
     return {"records": records, "python_version": sys.version,
             "platform": sys.platform,
             "execution_path_sha256": digest(execution_path(contract).encode()),
@@ -470,10 +532,12 @@ def _invoke_inspection(candidate: Path, settings: dict) -> dict:
     sys.modules[spec.name] = module
     try:
         spec.loader.exec_module(module)
+        ack_path = Path(settings["ack_file"]) if settings.get("ack_file") else None
         return module.inspect(candidate, history_ref=settings.get("history_ref"),
                               candidate_ref=settings.get("candidate_ref"),
                               candidate_mode=settings.get("candidate_mode", "both"),
-                              max_bytes=settings.get("max_bytes", 2_000_000))
+                              max_bytes=settings.get("max_bytes", 2_000_000),
+                              ack_file=ack_path)
     except Exception:
         raise WorkError("inspection_failed") from None
     finally:
@@ -589,7 +653,8 @@ def make_witnesses(contract: dict, checks: list) -> list:
 
 
 def _locations(candidate: Path, contract_path: Path, receipt_path: Path):
-    candidate, contract_path, receipt_path = map(_absolute, (candidate, contract_path, receipt_path))
+    candidate = _resolve_dir(candidate)
+    contract_path, receipt_path = _resolve_parent(contract_path), _resolve_parent(receipt_path)
     for directory in (candidate, contract_path.parent, receipt_path.parent):
         with _directory(directory):
             pass
@@ -601,6 +666,9 @@ def _locations(candidate: Path, contract_path: Path, receipt_path: Path):
 def status(candidate: Path, contract_path: Path, receipt_path: Path) -> dict:
     candidate, contract_path, receipt_path = _locations(candidate, contract_path, receipt_path)
     contract, contract_sha = load_contract(contract_path)
+    ack_file = contract.get("inspection", {}).get("ack_file")
+    if ack_file:
+        _outside(_resolve_parent(Path(ack_file)), candidate)
     receipt, _ = read_json(receipt_path, MAX_RECEIPT_BYTES)
     validate_receipt(receipt, contract)
     fresh = (receipt["candidate"]["sha256"] == snapshot_tree(candidate)["sha256"]
@@ -611,15 +679,21 @@ def status(candidate: Path, contract_path: Path, receipt_path: Path) -> dict:
 
 
 def check(candidate: Path, contract_path: Path, receipt_path: Path,
-          execute_reviewed: bool = False) -> dict:
+          execute_reviewed: bool = False, replace_stale: bool = False) -> dict:
     candidate, contract_path, receipt_path = _locations(candidate, contract_path, receipt_path)
     contract, contract_sha = load_contract(contract_path)
+    ack_file = contract.get("inspection", {}).get("ack_file")
+    if ack_file:
+        _outside(_resolve_parent(Path(ack_file)), candidate)
+    replacing = False
     if receipt_path.exists() or receipt_path.is_symlink():
         previous = status(candidate, contract_path, receipt_path)
-        if not previous["fresh"]:
+        if previous["fresh"]:
+            previous["reused"] = True
+            return previous
+        if not replace_stale:
             raise WorkError("receipt_stale_choose_new_path", 3)
-        previous["reused"] = True
-        return previous
+        replacing = True
     if contract.get("checks") and not execute_reviewed:
         raise WorkError("reviewed_execution_flag_required", 4)
     if os.name != "posix" and contract.get("checks"):
@@ -665,16 +739,41 @@ def check(candidate: Path, contract_path: Path, receipt_path: Path,
     if len(serialized) > MAX_RECEIPT_BYTES:
         raise WorkError("receipt_exceeds_budget")
     try:
-        # O_EXCL avoids clobbering old evidence. A partial write is invalid JSON and
-        # fails closed; retain it for diagnosis and choose a new receipt path.
+        # O_EXCL avoids clobbering unknown/foreign files; --replace-stale atomically
+        # replaces only a validated stale OpenBound receipt.
         with _directory(receipt_path.parent) as parent:
-            descriptor = os.open(receipt_path.name,
-                                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                                 0o600, dir_fd=parent)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(serialized.decode("ascii"))
-            handle.flush()
-            os.fsync(handle.fileno())
+            if replacing:
+                temp_name = f".{receipt_path.name}.tmp-{secrets.token_hex(8)}"
+                descriptor = os.open(temp_name,
+                                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                     0o600, dir_fd=parent)
+                try:
+                    with os.fdopen(descriptor, "w", encoding="utf-8", closefd=False) as handle:
+                        handle.write(serialized.decode("ascii"))
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    info = os.stat(receipt_path.name, dir_fd=parent, follow_symlinks=False)
+                    if not stat.S_ISREG(info.st_mode):
+                        raise WorkError("unsafe_or_oversize_json")
+                    os.replace(temp_name, receipt_path.name, src_dir_fd=parent, dst_dir_fd=parent)
+                    os.fsync(parent)
+                finally:
+                    os.close(descriptor)
+                    try:
+                        os.stat(temp_name, dir_fd=parent, follow_symlinks=False)
+                        os.unlink(temp_name, dir_fd=parent)
+                    except FileNotFoundError:
+                        pass
+            else:
+                descriptor = os.open(receipt_path.name,
+                                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                     0o600, dir_fd=parent)
+                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                    handle.write(serialized.decode("ascii"))
+                    handle.flush()
+                    os.fsync(handle.fileno())
+    except WorkError:
+        raise
     except FileExistsError:
         raise WorkError("receipt_already_exists") from None
     except OSError:
@@ -695,9 +794,12 @@ def main(argv=None) -> int:
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--execute-reviewed", action="store_true",
                         help="Guard only: the operator reviewed execution; this grants no authority.")
+    parser.add_argument("--replace-stale", action="store_true",
+                        help="Atomically replace an existing stale OpenBound receipt.")
     try:
         args = parser.parse_args(argv)
-        result = (check(args.candidate, args.contract, args.receipt, args.execute_reviewed)
+        result = (check(args.candidate, args.contract, args.receipt, args.execute_reviewed,
+                        replace_stale=args.replace_stale)
                   if args.command == "check" else status(args.candidate, args.contract, args.receipt))
         print(json.dumps(result, sort_keys=True))
         if not result["fresh"]:

@@ -56,13 +56,14 @@ def canonical(value):
 
 
 def path(value):
-    """Refuse links and aliases rather than silently changing a caller's path."""
+    """Resolve external parent aliases while refusing '..' and direct symlinks."""
     if ".." in Path(value).parts:
         raise TrialError("parent_path_component")
     result = Path(os.path.abspath(value))
-    for item in (*reversed(result.parents), result):
-        if item.is_symlink():
-            raise TrialError("symlink_path")
+    if result != Path("/"):
+        result = Path(os.path.realpath(result.parent)) / result.name
+    if result.is_symlink():
+        raise TrialError("symlink_path")
     return result
 
 
@@ -92,7 +93,7 @@ def snapshot(directory, ignore=()):
     value = engine("verify_public_work").snapshot_tree(path(directory))
     entries = [entry for entry in value["entries"]
                if not any(entry["path"] == p or entry["path"].startswith(p + "/") for p in ignore)
-               and entry["path"] not in (".git/index", ".git/logs")
+               and entry["path"] not in (".git/index", ".git/index#semantic", ".git/logs")
                and not entry["path"].startswith(".git/logs/")]
     return {"sha256": digest(canonical(entries)), "entries": entries}
 

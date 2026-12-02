@@ -218,7 +218,7 @@ class ProjectionTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(pc.ProjectionError):
                 pc.validate_plan(self.plan(value))
 
-    def test_source_symlink_file_directory_and_root_ancestor_are_refused(self):
+    def test_internal_symlinks_are_refused_while_external_root_aliases_resolve(self):
         self.put("real/a", "x")
         (self.source / "linked-file").symlink_to(self.source / "real/a")
         self.expect_error("symlink_or_invalid_ancestor", self.make, self.plan("linked-file"))
@@ -226,28 +226,40 @@ class ProjectionTests(unittest.TestCase):
         self.expect_error("symlink_or_invalid_ancestor", self.make, self.plan("linked-dir/a"))
         linked_root = self.root / "source-link"
         linked_root.symlink_to(self.source, target_is_directory=True)
-        self.expect_error("unsafe_or_missing_directory", pc.materialize, linked_root, self.plan("real/a"),
-                          self.target, self.receipt)
-        self.assertFalse(self.target.exists())
+        result = pc.materialize(linked_root, self.plan("real/a"), self.target, self.receipt)
+        self.assertEqual("materialized", result["status"])
+        self.assertEqual("x", (self.target / "real/a").read_text())
 
-    def test_target_and_receipt_parent_symlink_are_refused(self):
+    def test_direct_target_and_receipt_symlinks_are_refused_while_parent_aliases_resolve(self):
         self.put("a", "x")
         real = self.root / "real-output"
         real.mkdir()
         link = self.root / "output-link"
         link.symlink_to(real, target_is_directory=True)
-        self.expect_error("unsafe_or_missing_directory", pc.materialize, self.source, self.plan("a"),
-                          link / "public", self.receipt)
-        self.expect_error("unsafe_or_missing_directory", pc.materialize, self.source, self.plan("a"),
-                          self.target, link / "receipt.json")
-        self.assertEqual([], list(real.iterdir()))
+        result = pc.materialize(self.source, self.plan("a"), link / "public", link / "receipt.json")
+        self.assertEqual("materialized", result["status"])
+        self.assertEqual("x", (real / "public/a").read_text())
+        direct_target = self.root / "direct-target-link"
+        direct_target.symlink_to(real, target_is_directory=True)
+        self.expect_error("candidate_already_exists", pc.materialize, self.source, self.plan("a"),
+                          direct_target, self.receipt)
+        outside = self.root / "outside.json"
+        outside.write_text("{}")
+        direct_receipt = self.root / "direct-receipt-link.json"
+        direct_receipt.symlink_to(outside)
+        self.expect_error("symlink_or_invalid_ancestor", pc.materialize, self.source, self.plan("a"),
+                          self.root / "public-unused", direct_receipt)
 
-    def test_hardlinks_and_fifos_are_rejected_without_blocking(self):
+    def test_fifos_are_rejected_without_blocking_and_hardlinks_materialize_independently(self):
         self.put("a", "x")
         os.link(self.source / "a", self.source / "alias")
-        self.expect_error("nonregular_or_linked_file", self.make, self.plan("a"))
+        result = self.make(self.plan("a", "alias"))
+        self.assertEqual("materialized", result["status"])
+        self.assertEqual(1, (self.target / "a").stat().st_nlink)
+        self.assertEqual(1, (self.target / "alias").stat().st_nlink)
         os.mkfifo(self.source / "pipe")
-        self.expect_error("nonregular_or_linked_file", self.make, self.plan("pipe"))
+        self.expect_error("nonregular_or_linked_file", pc.materialize, self.source, self.plan("pipe"),
+                          self.root / "pipe-target", self.root / "pipe-receipt.json")
 
     def test_receipt_and_output_must_be_outside_source_and_each_other(self):
         self.put("a", "x")
@@ -461,6 +473,24 @@ class ProjectionTests(unittest.TestCase):
         self.assertFalse(self.target.exists())
         self.assertEqual("prepared", json.loads(self.receipt.read_text())["state"])
         self.assertEqual("resumed", self.make(self.plan("a"))["status"])
+
+    def test_materialize_update_replaces_unmodified_candidate_and_refuses_dirty_candidate(self):
+        self.put("a", "v1")
+        plan = self.plan("a")
+        self.assertEqual("materialized", self.make(plan)["status"])
+        self.assertEqual("no_change", pc.materialize(self.source, plan, self.target, self.receipt, update=True)["status"])
+        self.put("a", "v2")
+        self.put("b", "new")
+        plan2 = self.plan("a", "b")
+        updated = pc.materialize(self.source, plan2, self.target, self.receipt, update=True)
+        self.assertEqual("updated", updated["status"])
+        self.assertEqual("v2", (self.target / "a").read_text())
+        self.assertEqual("new", (self.target / "b").read_text())
+        self.assertEqual("verified", pc.verify(self.target, self.receipt, self.source, plan2)["status"])
+        (self.target / "a").write_text("reader edit")
+        self.put("a", "v3")
+        self.expect_error("candidate_changed", pc.materialize, self.source, plan2, self.target, self.receipt, update=True)
+        self.assertEqual("reader edit", (self.target / "a").read_text())
 
 
 if __name__ == "__main__":

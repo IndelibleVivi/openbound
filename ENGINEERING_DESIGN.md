@@ -156,11 +156,9 @@ claims.publication_ready = false
 供直接程序和其子程序一致使用。拒绝空项、相对路径、`..`、NUL 和含 PATH 分隔符
 的项；不继承整个 Host 环境。执行身份绑定该路径的摘要与直接程序字节，动态包和
 子程序仍需显式 `dependencies` 或重新验证。旧契约省略此项时保留原有最小 PATH。
-验证器版本为 1.1.0，现有协议版本不变，旧运行证据按引擎身份正常失效。
+验证器版本为 1.2.0，现有协议版本不变，旧运行证据按引擎身份正常失效。支持 `--replace-stale` 原子刷新已验证过期的旧回执，以及在 `inspection.ack_file` 中引用按 SHA-256 绑定的已审阅确认文件。
 
-候选、契约、回执及父目录在解析别名之前检查 no-follow；`status` 同样执行。
-直接 scanner 也核验 repo 及祖先，包含只检查 ref 的调用。工具自建临时目录先
-解析系统临时根别名，以支持 macOS；外部输入的约束不因此放宽。
+候选、契约、回执及源树外部的父目录/工作区别名在拒绝 `..` 后解析，使 macOS 默认 `/tmp` 等路径可直接工作；内部文件树遍历与直接 JSON 控制文件读取仍严格保持 `O_NOFOLLOW`，常规硬链接（如本地 `git clone` 对象）可按内容读取。`verify_public_work.py` 的树快照通过 `git ls-files --stage -z` 对 `.git/index` 做语义绑定并忽略易变的 stat-cache/reflog 字节；外部可执行文件与声明依赖采用流式 SHA-256，不受 64 MiB 单候选文件上限限制。
 
 可选见证把两个已通过的 JSON 检查以 `equal_json` / `different_json` 关系联系起来。B 场景实际比较正确分页结果 37 与错误的一页读取 8；把样例缩小为 5 条时，两种实现都得到 5，见证失败。这是有判别力的机制测试。它只证明这次受控结果的关系；“保留了什么机制”由 Agent 根据原材料作出有依据的解释。对 Blueprint 使用零执行检查时，`all_requested_checks_passed` 为 null，不能用空集合真值伪造实测成功。
 
@@ -223,8 +221,8 @@ Agent 根据真实读者路径补必要设施。小 CLI 可能只需要已有 RE
 交付语义不引用某个 Host 的工具名、安装变量或自动授权 frontmatter。
 `agents/openai.yaml` 保留为 Codex 可选元数据。运行时仍只有三个 Python 工具。
 
-`tools/host_support.py` 是源码侧薄辅助：六个原生路径提示，共享路径优先；以原
-projector 原子复制完整 Skill，拒绝覆盖差异副本，重复安装核对字节和文件权限。
+`tools/host_support.py` 是源码侧薄辅助：提供七个 Host 的原生路径配置，共享路径优先；以原
+projector 原子复制完整 Skill，支持 `update` 安全原地更新，拒绝覆盖非 Skill 目录或未知改动，核对文件字节/权限和目录结构（兼容 `0o755`/`0o700` 目录权限）。
 目标根显式提供，不更改设置、信任或凭据。`doctor` 只观察给定根的候选安装、
 重复位置、平台和可执行文件候选；不将它们升级为 Host 已发现/已调用。可执行文件
 存在也不能识别通用名字 `agent` 所属产品。

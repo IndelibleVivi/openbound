@@ -22,8 +22,10 @@ from typing import Any, Iterable, Iterator, Sequence
 
 
 DEFAULT_MAX_BYTES = 2_000_000
+MAX_ACK_BYTES = 1_048_576
+ACK_SCHEMA = "openbound-ack/1"
 REPORT_FORMAT = "openbound-inspection/2"
-RULE_VERSION = "openbound-patterns-2026-11-01.1"
+RULE_VERSION = "openbound-patterns-2026-12-02.1"
 
 # A pointer describes a separate object. Reading this text does not read that
 # object, even if git-lfs happens to be installed or the payload is cached.
@@ -52,8 +54,24 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
     ),
     (
+        "secret.anthropic-key",
+        re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b"),
+    ),
+    (
         "secret.openai-key",
-        re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b"),
+        re.compile(r"\bsk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{20,}\b"),
+    ),
+    (
+        "secret.pypi-token",
+        re.compile(r"\bpypi-[A-Za-z0-9_-]{40,}\b"),
+    ),
+    (
+        "secret.npm-token",
+        re.compile(r"\bnpm_[A-Za-z0-9]{30,}\b"),
+    ),
+    (
+        "secret.telegram-bot-token",
+        re.compile(r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}\b"),
     ),
     (
         "secret.slack-token",
@@ -110,6 +128,7 @@ PUBLISH_WORKFLOW_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"pypa/gh-action-pypi-publish|docker/build-push-action)",
         re.I,
     ),
+    re.compile(r"\bpull_request_target\b", re.I),
     re.compile(r"\bpush:\s*true\b", re.I),
 )
 
@@ -410,9 +429,117 @@ def _add_findings(
     rules: Iterable[str],
     path: str,
     scope: str,
+    file_sha: str | None = None,
+    ack: dict[str, Any] | None = None,
 ) -> None:
     for rule_id in rules:
-        findings.add((scope, rule_id, path))
+        if ack is not None and file_sha is not None and (path, file_sha, rule_id) in ack["findings"]:
+            ack["ack_findings"].append({
+                "path": _safe_label(path),
+                "reason": ack["findings"][(path, file_sha, rule_id)],
+                "rule_id": rule_id,
+                "scope": scope,
+                "sha256": file_sha,
+            })
+        else:
+            findings.add((scope, rule_id, path))
+
+
+def _valid_ack_rel(value: Any) -> bool:
+    if not isinstance(value, str) or not value or "\\" in value or "\x00" in value:
+        return False
+    pure = PurePosixPath(value)
+    return not pure.is_absolute() and bool(pure.parts) and not any(part in {"", ".", ".."} for part in pure.parts)
+
+
+def _valid_sha256(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(ch in "0123456789abcdef" for ch in value)
+
+
+def _no_dup_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in out:
+            raise InspectionError("invalid acknowledgement file")
+        out[key] = val
+    return out
+
+
+def _load_ack_file(ack_path: Path | None) -> tuple[str | None, dict[str, Any] | None]:
+    if ack_path is None:
+        return None, None
+    raw_input = Path(os.fspath(ack_path)).expanduser()
+    if "\x00" in str(raw_input) or ".." in raw_input.parts:
+        raise InspectionError("unsafe acknowledgement path")
+    abs_path = Path(os.path.abspath(raw_input))
+    if abs_path == Path("/"):
+        raise InspectionError("unsafe acknowledgement path")
+    parent = Path(os.path.realpath(abs_path.parent))
+    with _candidate_parent(parent, abs_path.name) as (descriptor, basename):
+        fd = os.open(basename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
+    with os.fdopen(fd, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_ACK_BYTES:
+            raise InspectionError("unsafe or oversize acknowledgement file")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = stream.read(min(65536, MAX_ACK_BYTES + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > MAX_ACK_BYTES:
+                raise InspectionError("unsafe or oversize acknowledgement file")
+        after = os.fstat(stream.fileno())
+        if ((before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                != (after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+            raise InspectionError("acknowledgement file changed while being read")
+        raw_bytes = b"".join(chunks)
+    try:
+        parsed = json.loads(
+            raw_bytes.decode("utf-8"),
+            object_pairs_hook=_no_dup_pairs,
+            parse_constant=lambda _: (_ for _ in ()).throw(InspectionError("invalid acknowledgement file")),
+        )
+    except (ValueError, UnicodeError, RecursionError):
+        raise InspectionError("invalid acknowledgement file") from None
+    if (not isinstance(parsed, dict)
+            or parsed.get("schema") != ACK_SCHEMA
+            or set(parsed) - {"schema", "reviewed_binaries", "reviewed_findings"}):
+        raise InspectionError("invalid acknowledgement schema")
+    binaries: dict[tuple[str, str], str] = {}
+    raw_binaries = parsed.get("reviewed_binaries", [])
+    if not isinstance(raw_binaries, list):
+        raise InspectionError("invalid acknowledgement schema")
+    for item in raw_binaries:
+        if (not isinstance(item, dict)
+                or set(item) != {"path", "sha256", "reason"}
+                or not _valid_ack_rel(item["path"])
+                or not _valid_sha256(item["sha256"])
+                or not isinstance(item["reason"], str) or not item["reason"].strip()):
+            raise InspectionError("invalid acknowledgement binary entry")
+        binaries[(item["path"], item["sha256"])] = item["reason"].strip()
+    findings_map: dict[tuple[str, str, str], str] = {}
+    raw_findings = parsed.get("reviewed_findings", [])
+    if not isinstance(raw_findings, list):
+        raise InspectionError("invalid acknowledgement schema")
+    for item in raw_findings:
+        if (not isinstance(item, dict)
+                or set(item) != {"path", "sha256", "rule_id", "reason"}
+                or not _valid_ack_rel(item["path"])
+                or not _valid_sha256(item["sha256"])
+                or not isinstance(item["rule_id"], str) or not item["rule_id"].strip()
+                or not isinstance(item["reason"], str) or not item["reason"].strip()):
+            raise InspectionError("invalid acknowledgement finding entry")
+        findings_map[(item["path"], item["sha256"], item["rule_id"])] = item["reason"].strip()
+    ack_sha = hashlib.sha256(raw_bytes).hexdigest()
+    return ack_sha, {
+        "binaries": binaries,
+        "findings": findings_map,
+        "ack_binaries": [],
+        "ack_findings": [],
+    }
 
 
 def _inside_root(root: Path, target: Path) -> bool:
@@ -577,6 +704,7 @@ def _scan_blob_candidate(
     scope: str,
     max_bytes: int,
     findings: set[tuple[str, str, str]],
+    ack: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Scan an index or exact tree without consulting working-tree bytes."""
 
@@ -591,20 +719,23 @@ def _scan_blob_candidate(
     bindings: dict[str, list[tuple[str, str]]] = {}
 
     for relative, (mode, oid) in sorted(entries.items()):
-        _add_findings(findings, _path_rules(relative), relative, scope)
         object_type, object_size = metadata.get(oid, ("missing", 0))
         if object_type != "blob" or not (mode == "120000" or mode.startswith("100")):
+            _add_findings(findings, _path_rules(relative), relative, scope)
             skipped["nonregular"] += 1
             continue
         if object_size > max_bytes:
+            _add_findings(findings, _path_rules(relative), relative, scope)
             skipped["large"] += 1
             continue
         bindings.setdefault(oid, []).append((relative, mode))
 
     for oid, data in _read_blobs(root, sorted(bindings)):
         counts["unique_blobs_read"] += 1
+        file_sha = hashlib.sha256(data).hexdigest()
         for relative, mode in bindings[oid]:
             if mode == "120000":
+                _add_findings(findings, _path_rules(relative), relative, scope)
                 counts["symlinks_checked"] += 1
                 link_target = data.decode("utf-8", errors="surrogateescape")
                 if os.path.isabs(link_target):
@@ -616,6 +747,7 @@ def _scan_blob_candidate(
                     scope,
                 )
                 continue
+            _add_findings(findings, _path_rules(relative), relative, scope, file_sha=file_sha, ack=ack)
             _record_candidate_bytes(
                 data,
                 relative,
@@ -624,6 +756,8 @@ def _scan_blob_candidate(
                 findings,
                 counts,
                 skipped,
+                file_sha=file_sha,
+                ack=ack,
             )
 
     return {
@@ -640,21 +774,41 @@ def _record_candidate_bytes(
     findings: set[tuple[str, str, str]],
     counts: dict[str, int],
     skipped: dict[str, int],
+    file_sha: str | None = None,
+    ack: dict[str, Any] | None = None,
 ) -> None:
     _record_lfs(data, relative, scope, findings, skipped)
     if len(data) > max_bytes:
         skipped["large"] += 1
         return
     if b"\0" in data:
+        sha = file_sha or hashlib.sha256(data).hexdigest()
+        if ack is not None and (relative, sha) in ack["binaries"]:
+            ack["ack_binaries"].append({
+                "path": _safe_label(relative),
+                "reason": ack["binaries"][(relative, sha)],
+                "scope": scope,
+                "sha256": sha,
+            })
+            return
         skipped["binary"] += 1
         return
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
+        sha = file_sha or hashlib.sha256(data).hexdigest()
+        if ack is not None and (relative, sha) in ack["binaries"]:
+            ack["ack_binaries"].append({
+                "path": _safe_label(relative),
+                "reason": ack["binaries"][(relative, sha)],
+                "scope": scope,
+                "sha256": sha,
+            })
+            return
         skipped["binary"] += 1
         return
     counts["regular_files_scanned"] += 1
-    _add_findings(findings, _content_rules(text, relative), relative, scope)
+    _add_findings(findings, _content_rules(text, relative), relative, scope, file_sha=file_sha, ack=ack)
 
 
 def _scan_working_tree_candidate(
@@ -662,6 +816,7 @@ def _scan_working_tree_candidate(
     max_bytes: int,
     findings: set[tuple[str, str, str]],
     deleted_paths: set[str],
+    ack: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     tracked = set(_git_zpaths(root, "ls-files", "--cached", "-z"))
     untracked = set(
@@ -700,18 +855,20 @@ def _scan_working_tree_candidate(
                 )
             mode, oid = entry
             bindings.append([relative, "index-fallback", mode, oid])
-            _add_findings(findings, _path_rules(relative), relative, "working-tree")
             object_type, object_size = _object_metadata(root, [oid]).get(
                 oid, ("missing", 0)
             )
             if object_type != "blob":
+                _add_findings(findings, _path_rules(relative), relative, "working-tree")
                 skipped["nonregular"] += 1
                 continue
             if object_size > max_bytes:
+                _add_findings(findings, _path_rules(relative), relative, "working-tree")
                 skipped["large"] += 1
                 continue
             data = _run_git_bytes(root, "cat-file", "blob", oid).stdout
             if mode == "120000":
+                _add_findings(findings, _path_rules(relative), relative, "working-tree")
                 counts["symlinks_checked"] += 1
                 link_target = data.decode("utf-8", errors="surrogateescape")
                 if os.path.isabs(link_target):
@@ -726,8 +883,11 @@ def _scan_working_tree_candidate(
                 )
                 continue
             if not mode.startswith("100"):
+                _add_findings(findings, _path_rules(relative), relative, "working-tree")
                 skipped["nonregular"] += 1
                 continue
+            file_sha = hashlib.sha256(data).hexdigest()
+            _add_findings(findings, _path_rules(relative), relative, "working-tree", file_sha=file_sha, ack=ack)
             counts["index_fallback_files_scanned"] += 1
             _record_candidate_bytes(
                 data,
@@ -737,14 +897,15 @@ def _scan_working_tree_candidate(
                 findings,
                 counts,
                 skipped,
+                file_sha=file_sha,
+                ack=ack,
             )
             continue
         except OSError as error:
             raise InspectionError("unable to inspect candidate path without following ancestors") from None
 
-        _add_findings(findings, _path_rules(relative), relative, "working-tree")
-
         if stat.S_ISLNK(metadata.st_mode):
+            _add_findings(findings, _path_rules(relative), relative, "working-tree")
             counts["symlinks_checked"] += 1
             try:
                 link_target = _candidate_readlink(root, relative)
@@ -777,6 +938,7 @@ def _scan_working_tree_candidate(
             continue
 
         if not stat.S_ISREG(metadata.st_mode):
+            _add_findings(findings, _path_rules(relative), relative, "working-tree")
             skipped["nonregular"] += 1
             bindings.append([relative, "unobserved-nonregular", metadata.st_mode])
             continue
@@ -785,6 +947,7 @@ def _scan_working_tree_candidate(
             bindings.append([relative, "file", mode, size, content_digest])
         except OSError as error:
             raise InspectionError("unable to read candidate path") from None
+        _add_findings(findings, _path_rules(relative), relative, "working-tree", file_sha=content_digest, ack=ack)
         _record_candidate_bytes(
             data,
             relative,
@@ -793,6 +956,8 @@ def _scan_working_tree_candidate(
             findings,
             counts,
             skipped,
+            file_sha=content_digest,
+            ack=ack,
         )
 
     return {
@@ -1034,12 +1199,11 @@ def _scan_history(
     requested_ref: str,
     max_bytes: int,
     findings: set[tuple[str, str, str]],
+    ack: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     commit = _resolve_commit(root, requested_ref, "history ref")
 
     historical_paths, blob_paths = _historical_blob_paths(root, commit)
-    for path in historical_paths:
-        _add_findings(findings, _path_rules(path), path, "history")
 
     object_ids = _reachable_objects(root, commit)
     metadata = _object_metadata(root, object_ids)
@@ -1071,24 +1235,55 @@ def _scan_history(
     if grafted:
         skipped["grafted_ancestry"] = 1
 
+    paths_with_read_blob: set[str] = set()
     for oid, data in _read_blobs(root, small_blobs):
         paths = blob_paths.get(oid)
         if not paths:
             skipped["without_path"] += 1
             continue
+        paths_with_read_blob.update(paths)
+        file_sha = hashlib.sha256(data).hexdigest()
         for path in paths:
             _record_lfs(data, path, "history", findings, skipped)
+            _add_findings(findings, _path_rules(path), path, "history", file_sha=file_sha, ack=ack)
         if b"\0" in data:
-            skipped["binary"] += 1
+            unacked_binary = False
+            for path in paths:
+                if ack is not None and (path, file_sha) in ack["binaries"]:
+                    ack["ack_binaries"].append({
+                        "path": _safe_label(path),
+                        "reason": ack["binaries"][(path, file_sha)],
+                        "scope": "history",
+                        "sha256": file_sha,
+                    })
+                else:
+                    unacked_binary = True
+            if unacked_binary:
+                skipped["binary"] += 1
             continue
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
-            skipped["binary"] += 1
+            unacked_binary = False
+            for path in paths:
+                if ack is not None and (path, file_sha) in ack["binaries"]:
+                    ack["ack_binaries"].append({
+                        "path": _safe_label(path),
+                        "reason": ack["binaries"][(path, file_sha)],
+                        "scope": "history",
+                        "sha256": file_sha,
+                    })
+                else:
+                    unacked_binary = True
+            if unacked_binary:
+                skipped["binary"] += 1
             continue
         counts["text_blobs_scanned"] += 1
         for path in paths:
-            _add_findings(findings, _content_rules(text, path), path, "history")
+            _add_findings(findings, _content_rules(text, path), path, "history", file_sha=file_sha, ack=ack)
+
+    for path in sorted(historical_paths - paths_with_read_blob):
+        _add_findings(findings, _path_rules(path), path, "history")
 
     metadata_scan = _scan_metadata(
         root, requested_ref,
@@ -1213,6 +1408,7 @@ def _inspect(
     candidate_ref: str | None,
     candidate_mode: str,
     max_bytes: int,
+    ack_file: Path | None = None,
 ) -> dict[str, Any]:
     if max_bytes <= 0:
         raise InspectionError("max bytes must be positive")
@@ -1221,14 +1417,14 @@ def _inspect(
     requested = repo.expanduser()
     if '..' in requested.parts:
         raise InspectionError("unsafe repository path")
-    requested = Path(os.path.abspath(requested))
-    # Validate before Git or resolve() can hide a symlinked input ancestor.
-    with _candidate_parent(requested, ".git"):
-        pass
+    requested = Path(os.path.realpath(os.path.abspath(requested)))
+    if not requested.is_dir():
+        raise InspectionError("unsafe repository path")
     root_text = _git_text(requested, "rev-parse", "--show-toplevel").strip()
-    root = Path(root_text)
+    root = Path(os.path.realpath(root_text))
     with _candidate_parent(root, ".git"):
         pass
+    ack_sha, ack = _load_ack_file(ack_file)
     head, branch = _head_and_branch(root)
     status = _parse_status(root)
     findings: set[tuple[str, str, str]] = set()
@@ -1237,12 +1433,12 @@ def _inspect(
         entry["path"] for entry in status if "D" in entry["code"]
     }
     working_tree = (
-        _scan_working_tree_candidate(root, max_bytes, findings, deleted_paths)
+        _scan_working_tree_candidate(root, max_bytes, findings, deleted_paths, ack=ack)
         if candidate_mode in {"working-tree", "both"}
         else _empty_working_tree_scan()
     )
     index = (
-        _scan_blob_candidate(root, _index_entries(root), "index", max_bytes, findings)
+        _scan_blob_candidate(root, _index_entries(root), "index", max_bytes, findings, ack=ack)
         if candidate_mode in {"index", "both"}
         else _empty_blob_scan()
     )
@@ -1257,6 +1453,7 @@ def _inspect(
             "ref",
             max_bytes,
             findings,
+            ack=ack,
         )
         ref.update({"requested_ref": candidate_ref, "resolved_commit": resolved_ref})
         ref["requested_ref"] = _safe_label(candidate_ref)
@@ -1265,7 +1462,7 @@ def _inspect(
         )
         ref["skipped"].update(ref["metadata"]["skipped"])
     history = (
-        _scan_history(root, history_ref, max_bytes, findings)
+        _scan_history(root, history_ref, max_bytes, findings, ack=ack)
         if history_ref is not None
         else _empty_history_scan()
     )
@@ -1296,12 +1493,16 @@ def _inspect(
                "unmerged_identity": scan.get("unmerged_identity")}
         for name, scan in scans.items()
     }
-    rules = {"version": RULE_VERSION,
-             "sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-             "digest_basis": "complete-inspector-implementation"}
+    rules: dict[str, Any] = {
+        "version": RULE_VERSION,
+        "sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "digest_basis": "complete-inspector-implementation",
+    }
+    if ack_sha is not None:
+        rules["ack_sha256"] = ack_sha
 
     ordered_findings = sorted(findings)
-    return {
+    report: dict[str, Any] = {
         "schema_version": 2,
         "report_format": REPORT_FORMAT,
         "inspection_kind": "read-only-publication-candidate-signal-scan",
@@ -1359,6 +1560,19 @@ def _inspect(
         "readiness_certificate": False,
         "publication_readiness_claimed": False,
     }
+    if ack is not None:
+        report["acknowledgements"] = {
+            "sha256": ack_sha,
+            "reviewed_binaries": sorted(
+                {json.dumps(item, sort_keys=True): item for item in ack["ack_binaries"]}.values(),
+                key=lambda x: (x["scope"], x["path"], x["sha256"]),
+            ),
+            "reviewed_findings": sorted(
+                {json.dumps(item, sort_keys=True): item for item in ack["ack_findings"]}.values(),
+                key=lambda x: (x["scope"], x["rule_id"], x["path"], x["sha256"]),
+            ),
+        }
+    return report
 
 
 def inspect(
@@ -1367,6 +1581,7 @@ def inspect(
     candidate_ref: str | None,
     candidate_mode: str,
     max_bytes: int,
+    ack_file: Path | None = None,
 ) -> dict[str, Any]:
     """Return deterministic observations or raise a value-free InspectionError.
 
@@ -1375,7 +1590,7 @@ def inspect(
     Safe worktree traversal currently requires POSIX dir-fd/O_NOFOLLOW support.
     """
     try:
-        return _inspect(repo, history_ref, candidate_ref, candidate_mode, max_bytes)
+        return _inspect(repo, history_ref, candidate_ref, candidate_mode, max_bytes, ack_file=ack_file)
     except InspectionError:
         raise
     except (OSError, ValueError):
@@ -1458,6 +1673,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_MAX_BYTES,
         help="Largest regular file or history blob to inspect as text",
     )
+    parser.add_argument(
+        "--ack-file",
+        type=Path,
+        help="Optional JSON file of hash-bound reviewed binaries and finding acknowledgements",
+    )
     return parser
 
 
@@ -1471,6 +1691,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.candidate_ref,
             args.candidate,
             args.max_bytes,
+            ack_file=args.ack_file,
         )
     except InspectionError as error:
         print(f"inspection failed: {error}", file=sys.stderr)

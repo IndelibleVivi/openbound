@@ -18,7 +18,7 @@ python3 -B tools/host_support.py install --host claude-code --root /absolute/wor
 python3 -B tools/host_support.py doctor --host claude-code --root /absolute/work-project
 ```
 
-Replace `claude-code` with `codex`, `opencode`, `pi`, `gemini-cli` or `cursor`.
+Replace `claude-code` with `codex`, `opencode`, `pi`, `gemini-cli`, `cursor` or `antigravity`.
 `--root` must be an existing real directory. It is the project where the Host will
 work, not the OpenBound Skill source directory. Run from any cwd by using the
 absolute path to `tools/host_support.py`.
@@ -27,6 +27,7 @@ absolute path to `tools/host_support.py`.
 | --- | --- | --- |
 | `claude-code` | `.claude/skills/openbound` | `.claude/skills/openbound` |
 | `codex`, `opencode`, `pi`, `gemini-cli`, `cursor` | `.agents/skills/openbound` | `.agents/skills/openbound` |
+| `antigravity` | `.agent/skills/openbound` | `.gemini/config/skills/openbound` |
 
 The shared path is documented by those five Hosts. Installing for another Host
 into the same shared directory reuses an identical payload. It does not create
@@ -59,13 +60,22 @@ installed from the canonical source is drift and is reported as such.
 
 The installer reuses the existing projector for bounded reads and atomic,
 no-overwrite publication. It preserves existing discovery-directory modes,
-refuses links and incomplete units, and accepts a repeat only after exact file
-bytes/modes and normalized installed root/directory modes match. Directory-mode
-drift is reported, never silently repaired. It does not change settings,
-credentials, trust, tool grants,
-MCP servers or model configuration. An interruption after publication can be
-recovered by rerunning the same install: the complete matching directory is
-recognized as unchanged. A partial or different directory is preserved for review.
+refuses internal links and incomplete units, and checks exact file bytes/modes
+plus directory structure (allowing ordinary `0o755` or `0o700` directory modes).
+It does not change settings, credentials, trust, tool grants, MCP servers or
+model configuration. An interruption after publication can be recovered by
+rerunning the same install: the complete matching directory is recognized as
+unchanged. A partial or different directory is preserved for review.
+
+To refresh an existing Skill copy after pulling a newer OpenBound revision, run:
+
+```bash
+python3 -B tools/host_support.py update --host claude-code --root /absolute/work-project
+```
+
+`update` validates that the target is an existing OpenBound Skill directory
+(refusing to overwrite foreign directories), stages the new payload, swaps
+atomically, and preserves the old copy if verification fails.
 
 ## Verify the actual Host
 
@@ -109,11 +119,11 @@ activation. See [compatibility](host-compatibility.md) and
 ## Updates, collisions and recovery
 
 Keep source authoritative. Compare the installed copy with the reviewed source
-using `doctor` before an update. A differing directory may contain local work;
-the installer intentionally has no force-overwrite option. Preserve that copy
-outside active discovery locations, review its changes, then select a new clean
-destination or carry out the Host's supported update procedure. Do not move
-unknown directories automatically.
+using `doctor` before an update, or run `tools/host_support.py update` when no
+local edits need to be preserved. A differing directory may contain local work;
+`install` intentionally refuses to overwrite it, and `update` refuses any
+directory that is not a valid Skill unit. Preserve custom local edits outside
+active discovery locations before updating.
 
 Record source revision/payload digest and the actually selected runtime path.
 After an update, verify new instruction delivery in a fresh session; existing

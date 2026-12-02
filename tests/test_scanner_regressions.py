@@ -78,19 +78,18 @@ class ScannerRegressions(unittest.TestCase):
         blob = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
         self.assertEqual(blob, "a590ed0565b80da0d417657de456d025879fb938")
 
-    def test_requested_repository_symlink_is_refused_before_resolution(self) -> None:
+    def test_requested_repository_root_and_parent_aliases_resolve_safely(self) -> None:
         alias = self.base / 'candidate-alias'
         alias.symlink_to(self.repo, target_is_directory=True)
         result = self.run_scan('--candidate', 'none', '--candidate-ref', 'HEAD', repo=alias)
-        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn(str(alias), result.stdout + result.stderr)
 
-    def test_requested_repository_symlink_ancestor_is_refused(self) -> None:
-        alias = self.base / 'parent-alias'
-        alias.symlink_to(self.base, target_is_directory=True)
-        result = self.run_scan(repo=alias / 'candidate')
-        self.assertEqual(result.returncode, 2)
-        self.assertNotIn(str(alias), result.stdout + result.stderr)
+        parent_alias = self.base / 'parent-alias'
+        parent_alias.symlink_to(self.base, target_is_directory=True)
+        result2 = self.run_scan(repo=parent_alias / 'candidate')
+        self.assertEqual(result2.returncode, 0, result2.stderr)
+        self.assertNotIn(str(parent_alias), result2.stdout + result2.stderr)
 
     def test_commit_message_gap_is_fixed_against_baseline(self) -> None:
         self.write("README.md", "# Updated complete project\n")
@@ -400,6 +399,64 @@ class ScannerRegressions(unittest.TestCase):
         self.git("config", "log.showSignature", "true")
         self.report("--candidate", "none", "--history-ref", "signed")
         self.assertFalse(marker.exists())
+
+    def test_pull_request_target_and_new_secret_rules_detected(self) -> None:
+        anth = "sk-ant-" + ("A" * 24)
+        pypi = "pypi-" + ("P" * 44)
+        npm = "npm_" + ("N" * 32)
+        tg = "123456789:AA" + ("T" * 33)
+        self.write(".github/workflows/pr.yml", "on: pull_request_target\njobs: {}\n")
+        self.write("tokens.txt", f"A={anth}\nP={pypi}\nN={npm}\nT={tg}\n")
+        self.commit("add rules fixtures")
+        result = self.run_scan()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for canary in (anth, pypi, npm, tg):
+            self.assertNotIn(canary, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        rules = {item["rule_id"] for item in report["findings"]}
+        self.assertTrue({
+            "publish-capable-github-workflow",
+            "secret.anthropic-key",
+            "secret.pypi-token",
+            "secret.npm-token",
+            "secret.telegram-bot-token",
+        } <= rules)
+        self.assertNotIn("secret.openai-key", rules)
+
+    def test_ack_file_clears_matching_binary_and_finding_and_retriggers_on_edit(self) -> None:
+        img_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+        (self.repo / "diagram.png").write_bytes(img_bytes)
+        note_text = "Synthetic documentation regex example: /Users/example/work/\n"
+        self.write("docs/note.md", note_text)
+        self.commit("add binary and documented path")
+        ack = self.base / "ack.json"
+        ack.write_text(json.dumps({
+            "schema": "openbound-ack/1",
+            "reviewed_binaries": [{
+                "path": "diagram.png",
+                "sha256": hashlib.sha256(img_bytes).hexdigest(),
+                "reason": "Reviewed architecture diagram PNG",
+            }],
+            "reviewed_findings": [{
+                "path": "docs/note.md",
+                "sha256": hashlib.sha256(note_text.encode("utf-8")).hexdigest(),
+                "rule_id": "machine-local-absolute-path",
+                "reason": "Intentional synthetic example path in docs",
+            }],
+        }), encoding="utf-8")
+        passed = self.run_scan("--candidate-ref", "HEAD", "--history-ref", "HEAD",
+                               "--ack-file", str(ack), "--fail-on-findings", "--fail-on-incomplete")
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        report = json.loads(passed.stdout)
+        self.assertTrue(report["scan_complete"])
+        self.assertEqual(report["findings"], [])
+        self.assertEqual(len(report["acknowledgements"]["reviewed_binaries"]), 4)
+        self.assertEqual(len(report["acknowledgements"]["reviewed_findings"]), 4)
+
+        self.write("docs/note.md", note_text + "edited\n")
+        retriggered = self.run_scan("--ack-file", str(ack), "--fail-on-findings", "--fail-on-incomplete")
+        self.assertEqual(retriggered.returncode, 1)
+        self.assertTrue(any(f["path"] == "docs/note.md" for f in json.loads(retriggered.stdout)["findings"]))
 
 
 if __name__ == "__main__":

@@ -117,14 +117,15 @@ Symlinks and unusual file types are refused by the existing snapshot engine.
 Paths containing lexical `..` are refused before normalization, so an alias cannot
 disappear behind a parent traversal.
 
-Candidate identity uses the verification engine's exact snapshot, including Git
-index storage and reflogs. This same identity binds assessments, operator outcome
-observations, checkpoints and post-execution comparisons. Candidate-only staging
-invalidates old observations and recovery identity; even a benign candidate index
-refresh selects a new fixed-check receipt instead of colliding with stale evidence.
-The source-only stat-cache tolerance does not apply to the delivered candidate.
-README presence requires an ordinary file, not a directory with the same name;
-readability and completeness still need independent review.
+Candidate identity uses the verification engine's snapshot, which binds file
+content/modes and Git's semantic index (`ls-files --stage -z`) while ignoring
+benign `.git/index` stat-cache and reflog noise. This same identity binds
+assessments, operator outcome observations, checkpoints and post-execution
+comparisons. Staging a real candidate change invalidates old observations and
+recovery identity, while a benign `git status` / stat-cache refresh keeps the
+candidate identity stable. README presence requires an ordinary file, not a
+directory with the same name; readability and completeness still need
+independent review.
 
 `baseline_file_changes` records baseline/current hashes and `unchanged`, `changed`
 or `missing` for A's mature assets and D's public files. Changed bytes require

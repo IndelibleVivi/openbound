@@ -32,7 +32,7 @@ def package(root, output):
             continue
         if ({part.casefold() for part in rel.parts} & EXCLUDED or
                 (rel.name.startswith('.env') and rel.name != '.env.example') or
-                rel.suffix in {'.pyc', '.pyo'} or rel.name in {'MANIFEST.sha256', 'CODEX_HANDOFF.md'} or
+                rel.suffix in {'.pyc', '.pyo'} or rel.name == 'MANIFEST.sha256' or
                 any(token in rel.name.casefold() for token in ('handoff', 'continuity', '.trace'))):
             continue
         path = root / rel

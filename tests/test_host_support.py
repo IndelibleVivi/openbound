@@ -24,7 +24,7 @@ class HostSupportTests(unittest.TestCase):
         self.project = self.base / "project with spaces"
         self.project.mkdir()
 
-    def test_six_profiles_install_one_identical_payload_and_report_only_filesystem_evidence(self):
+    def test_all_profiles_install_one_identical_payload_and_report_only_filesystem_evidence(self):
         canonical = h.unit(h.SKILL)
         for host in h.HOSTS:
             with self.subTest(host=host):
@@ -116,17 +116,35 @@ class HostSupportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source_target_overlap"):
             h.install("codex", "project", h.SKILL, override=h.SKILL)
 
-    def test_installed_directory_mode_drift_is_reported_and_not_repaired_implicitly(self):
+    def test_directory_mode_0o755_matches_source_while_content_or_file_mode_drift_differs(self):
         target = Path(h.install("claude-code", "project", self.project)["destination"])
         for changed in (target, target / "scripts"):
-            with self.subTest(path=changed.name):
-                old_mode = stat.S_IMODE(changed.stat().st_mode)
-                changed.chmod(0o777)
-                with self.assertRaisesRegex(ValueError, "installation_differs"):
-                    h.install("claude-code", "project", self.project)
-                self.assertEqual(h.doctor("claude-code", "project", self.project)["installation"], "differs")
-                self.assertEqual(stat.S_IMODE(changed.stat().st_mode), 0o777)
-                changed.chmod(old_mode)
+            changed.chmod(0o755)
+        self.assertEqual(h.doctor("claude-code", "project", self.project)["installation"], "matches_source")
+        self.assertEqual(h.install("claude-code", "project", self.project)["status"], "unchanged")
+        script = target / "scripts/project_candidate.py"
+        old_mode = stat.S_IMODE(script.stat().st_mode)
+        script.chmod(old_mode ^ 0o111)
+        self.assertEqual(h.doctor("claude-code", "project", self.project)["installation"], "differs")
+        script.chmod(old_mode)
+
+    def test_update_refreshes_outdated_skill_and_refuses_foreign_directory(self):
+        target = Path(h.install("antigravity", "project", self.project)["destination"])
+        self.assertEqual(h.update("antigravity", "project", self.project)["status"], "unchanged")
+        (target / "SKILL.md").write_text((target / "SKILL.md").read_text() + "\n# Outdated\n")
+        self.assertEqual(h.doctor("antigravity", "project", self.project)["installation"], "differs")
+        updated = h.update("antigravity", "project", self.project)
+        self.assertEqual(updated["status"], "updated")
+        self.assertEqual(h.doctor("antigravity", "project", self.project)["installation"], "matches_source")
+
+        foreign_root = self.base / "foreign project"
+        foreign_root.mkdir()
+        foreign = foreign_root / ".agent/skills/openbound"
+        foreign.mkdir(parents=True)
+        (foreign / "user-file.txt").write_text("keep me\n")
+        with self.assertRaisesRegex(ValueError, "cannot_update_non_skill_directory"):
+            h.update("antigravity", "project", foreign_root)
+        self.assertEqual((foreign / "user-file.txt").read_text(), "keep me\n")
 
     def test_cli_works_from_unrelated_directory_and_does_not_identify_generic_agent(self):
         result = subprocess.run([sys.executable, "-B", str(ROOT / "tools/host_support.py"),

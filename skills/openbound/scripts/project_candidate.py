@@ -6,12 +6,13 @@ follow links, fetch objects, initialize Git, or authorize publication.  The plan
 and receipt are private control material; keep them outside the candidate.
 
     inventory --source PRIVATE_ROOT
-    materialize --source PRIVATE_ROOT --plan PLAN.json --target NEW_ROOT --receipt PRIVATE.json
+    materialize --source PRIVATE_ROOT --plan PLAN.json --target NEW_ROOT --receipt PRIVATE.json [--update]
     verify --target NEW_ROOT --receipt PRIVATE.json [--source PRIVATE_ROOT --plan PLAN.json]
 
 ``inventory`` emits a review-required envelope containing a proposed plan, not an
 instruction to publish all tracked files.  Only ``materialize`` writes a candidate.
-Updating a source or plan requires a new target and receipt.  Successful reruns
+Updating a source or plan requires either a new target/receipt or explicit ``--update``
+against an unmodified owned candidate.  Successful reruns
 against an unchanged owned candidate are no-ops.  A prepared receipt supports
 recovery after a lost acknowledgement or interruption around directory rename.
 
@@ -196,6 +197,17 @@ def _absolute(value: str | os.PathLike[str]) -> Path:
     return Path(os.path.abspath(path))
 
 
+def _resolve_root(value: str | os.PathLike[str]) -> Path:
+    return Path(os.path.realpath(_absolute(value)))
+
+
+def _resolve_parent(value: str | os.PathLike[str]) -> Path:
+    abs_path = _absolute(value)
+    if abs_path == Path("/"):
+        return abs_path
+    return Path(os.path.realpath(abs_path.parent)) / abs_path.name
+
+
 def _platform_flags() -> int:
     if not all(hasattr(os, name) for name in ("O_NOFOLLOW", "O_DIRECTORY", "O_CLOEXEC")):
         _fail("secure_filesystem_unavailable")
@@ -244,7 +256,7 @@ def _read_at(root_fd: int, rel: str, limit: int) -> tuple[bytes, int]:
             fd = os.open(name, os.O_RDONLY | _platform_flags() | os.O_NONBLOCK, dir_fd=parent_fd)
             try:
                 before = os.fstat(fd)
-                if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+                if not stat.S_ISREG(before.st_mode):
                     _fail("nonregular_or_linked_file")
                 if stat.S_IMODE(before.st_mode) & 0o7000:
                     _fail("special_permission_bits")
@@ -282,7 +294,7 @@ def _read_private(path: Path, limit: int) -> bytes:
 
 
 def load_plan(path: str | os.PathLike[str]) -> dict[str, Any]:
-    return validate_plan(_decode_json(_read_private(_absolute(path), MAX_PLAN_BYTES)))
+    return validate_plan(_decode_json(_read_private(_resolve_parent(path), MAX_PLAN_BYTES)))
 
 
 def _file_record(path: str, data: bytes, mode: int) -> dict[str, Any]:
@@ -362,7 +374,7 @@ def _observe_tree(target: Path) -> dict[str, Any]:
                     walk(child, rel)
                 finally:
                     os.close(child)
-            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            elif stat.S_ISREG(info.st_mode):
                 data, mode = _read_at(fd, name, MAX_FILE_BYTES)
                 total += len(data)
                 files.append(_file_record(rel, data, mode))
@@ -659,24 +671,31 @@ def _summary(status: str, receipt: dict[str, Any], source_checked: bool = True) 
 
 
 def materialize(source: str | os.PathLike[str], plan: dict[str, Any], target: str | os.PathLike[str],
-                receipt: str | os.PathLike[str]) -> dict[str, Any]:
-    """Create once; do not update/clean an existing candidate or change the source."""
-    source_path, target_path, receipt_path = map(_absolute, (source, target, receipt))
+                receipt: str | os.PathLike[str], update: bool = False) -> dict[str, Any]:
+    """Create or safely update an owned candidate without modifying the source."""
+    source_path = _resolve_root(source)
+    target_path, receipt_path = _resolve_parent(target), _resolve_parent(receipt)
     _locations(source_path, target_path, receipt_path)
     plan = validate_plan(plan)
     records, source_blobs = _source_observation(source_path, plan)
     blobs = _transform(plan, source_blobs)
     expected = _make_receipt(source_path, target_path, plan, records, _expected_tree(blobs))
+    updating = False
     with _directory(target_path.parent) as target_parent, _directory(receipt_path.parent) as receipt_parent:
         with _receipt_lock(receipt_parent, receipt_path.name):
             existing = _exists_at(receipt_parent, receipt_path.name)
             previous = _load_receipt(receipt_path) if existing else None
             if previous is not None:
-                # All operation identity fields must still agree.  State alone is mutable.
-                for key in expected.keys() - {"state"}:
-                    if previous[key] != expected[key]:
+                same_op = all(previous[key] == expected[key] for key in expected.keys() - {"state"})
+                if not same_op:
+                    if (not update or previous["state"] != "complete"
+                            or not _exists_at(target_parent, target_path.name)
+                            or previous["source_root_sha256"] != expected["source_root_sha256"]
+                            or previous["target_root_sha256"] != expected["target_root_sha256"]):
                         _fail("receipt_operation_changed")
-            if _exists_at(target_parent, target_path.name):
+                    _target_matches(target_path, previous)
+                    updating = True
+            if _exists_at(target_parent, target_path.name) and not updating:
                 if previous is None:
                     _fail("candidate_already_exists")
                 _target_matches(target_path, previous)
@@ -686,13 +705,16 @@ def materialize(source: str | os.PathLike[str], plan: dict[str, Any], target: st
                     _write_receipt(receipt_parent, receipt_path.name, previous, replace=True)
                     return _summary("recovered", previous)
                 return _summary("no_change", previous)
-            if previous is not None and previous["state"] == "complete":
+            if previous is not None and previous["state"] == "complete" and not updating:
                 _fail("owned_candidate_missing")
             stage_name = f".openbound-stage-{secrets.token_hex(12)}"
             os.mkdir(stage_name, ROOT_MODE, dir_fd=target_parent)
             stage_fd = os.open(stage_name, os.O_RDONLY | os.O_DIRECTORY | _platform_flags(), dir_fd=target_parent)
             stage_info = os.fstat(stage_fd)
             stage_identity = (stage_info.st_dev, stage_info.st_ino)
+            backup_name: str | None = None
+            backup_identity: tuple[int, int] | None = None
+            updated_ok = False
             try:
                 os.fchmod(stage_fd, ROOT_MODE)
                 _write_tree(stage_fd, blobs)
@@ -700,7 +722,14 @@ def materialize(source: str | os.PathLike[str], plan: dict[str, Any], target: st
                 _source_matches(source_path, plan, expected)
                 if _observe_tree(target_path.parent / stage_name) != expected["candidate"]["tree"]:
                     _fail("staged_candidate_changed")
-                if previous is None:
+                if updating:
+                    target_info = os.stat(target_path.name, dir_fd=target_parent, follow_symlinks=False)
+                    if not stat.S_ISDIR(target_info.st_mode):
+                        _fail("unsafe_or_missing_directory")
+                    backup_name = f".openbound-backup-{secrets.token_hex(12)}"
+                    backup_identity = (target_info.st_dev, target_info.st_ino)
+                    os.rename(target_path.name, backup_name, src_dir_fd=target_parent, dst_dir_fd=target_parent)
+                elif previous is None:
                     _write_receipt(receipt_parent, receipt_path.name, expected, replace=False)
                 _publish_directory(target_parent, stage_name, target_path.name)
                 # Bind successful completion to an observation at the final
@@ -708,10 +737,19 @@ def materialize(source: str | os.PathLike[str], plan: dict[str, Any], target: st
                 _target_matches(target_path, expected)
                 expected["state"] = "complete"
                 _write_receipt(receipt_parent, receipt_path.name, expected, replace=True)
+                updated_ok = True
             finally:
+                if updating and not updated_ok and backup_name is not None and not _exists_at(target_parent, target_path.name):
+                    try:
+                        os.rename(backup_name, target_path.name, src_dir_fd=target_parent, dst_dir_fd=target_parent)
+                    except OSError:
+                        pass
                 os.close(stage_fd)
                 _remove_owned_stage(target_parent, stage_name, stage_identity)
-    return _summary("materialized" if previous is None else "resumed", expected)
+                if updated_ok and backup_name is not None and backup_identity is not None:
+                    _remove_owned_stage(target_parent, backup_name, backup_identity)
+    status = "updated" if updating else ("materialized" if previous is None else "resumed")
+    return _summary(status, expected)
 
 
 def verify(target: str | os.PathLike[str], receipt: str | os.PathLike[str],
@@ -719,7 +757,7 @@ def verify(target: str | os.PathLike[str], receipt: str | os.PathLike[str],
     """Verify only a complete receipt; use materialize to recover prepared state."""
     if (source is None) != (plan is None):
         _fail("source_and_plan_required_together")
-    target_path, receipt_path = _absolute(target), _absolute(receipt)
+    target_path, receipt_path = _resolve_parent(target), _resolve_parent(receipt)
     if target_path == receipt_path or target_path in receipt_path.parents:
         _fail("receipt_must_be_outside_roots")
     value = _load_receipt(receipt_path)
@@ -727,7 +765,7 @@ def verify(target: str | os.PathLike[str], receipt: str | os.PathLike[str],
         _fail("receipt_incomplete")
     _target_matches(target_path, value)
     if source is not None:
-        source_path = _absolute(source)
+        source_path = _resolve_root(source)
         _locations(source_path, target_path, receipt_path)
         _source_matches(source_path, validate_plan(plan), value)
     return _summary("verified", value, source_checked=source is not None)
@@ -735,7 +773,7 @@ def verify(target: str | os.PathLike[str], receipt: str | os.PathLike[str],
 
 def inventory(source: str | os.PathLike[str]) -> dict[str, Any]:
     """Propose tracked paths for review; no content screening or implicit approval."""
-    root = _absolute(source)
+    root = _resolve_root(source)
     with _directory(root):
         pass
     env = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C", "LANG": "C",
@@ -758,7 +796,7 @@ def inventory(source: str | os.PathLike[str]) -> dict[str, Any]:
         _fail("inventory_requires_utf8_paths")
     plan = validate_plan({"schema": PLAN_SCHEMA,
                           "files": [{"source": path, "target": path} for path in paths]})
-    # This also rejects submodules, symlinks, hardlinks and missing worktree files.
+    # This also rejects submodules, symlinks and missing worktree files.
     records, _ = _source_observation(root, plan)
     return {"status": "review_required", "execution_authorization": "none",
             "selection": "git-index-tracked-paths-with-current-working-tree-bytes",
@@ -781,6 +819,7 @@ def main(argv: list[str] | None = None) -> int:
     mat.add_argument("--plan", required=True)
     mat.add_argument("--target", required=True)
     mat.add_argument("--receipt", required=True)
+    mat.add_argument("--update", action="store_true")
     ver = subs.add_parser("verify")
     ver.add_argument("--target", required=True)
     ver.add_argument("--receipt", required=True)
@@ -791,7 +830,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "inventory":
             result = inventory(args.source)
         elif args.command == "materialize":
-            result = materialize(args.source, load_plan(args.plan), args.target, args.receipt)
+            result = materialize(args.source, load_plan(args.plan), args.target, args.receipt, update=args.update)
         else:
             result = verify(args.target, args.receipt, args.source, load_plan(args.plan) if args.plan else None)
         print(json.dumps(result, sort_keys=True, ensure_ascii=True))

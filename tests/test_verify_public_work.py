@@ -196,12 +196,26 @@ class VerificationTests(unittest.TestCase):
         self.receipt = self.candidate / "receipt.json"
         self.error("private_state_inside_candidate", lambda: self.run_check(False))
 
-    def test_symlink_and_hardlink_are_refused(self):
+    def test_internal_symlinks_refused_while_hardlinks_and_local_git_clones_work(self):
         (self.candidate / "shortcut").symlink_to("README.md")
         self.error("candidate_contains_symlink", lambda: v.snapshot_tree(self.candidate))
         (self.candidate / "shortcut").unlink()
         os.link(self.candidate / "README.md", self.candidate / "hardlink")
-        self.error("candidate_contains_nonordinary_file", lambda: v.snapshot_tree(self.candidate))
+        self.assertGreater(v.snapshot_tree(self.candidate)["files"], 1)
+        src = self.base / "git-src"
+        src.mkdir()
+        self.git(src, "init", "-q")
+        self.git(src, "config", "user.name", "Test")
+        self.git(src, "config", "user.email", "test@example.invalid")
+        (src / "README.md").write_text("hello\n")
+        self.git(src, "add", "README.md")
+        self.git(src, "commit", "-q", "-m", "init")
+        cloned = self.base / "git-cloned"
+        subprocess.run([shutil.which("git"), "clone", "-q", str(src), str(cloned)],
+                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.plan()
+        result = v.check(cloned, self.contract, self.receipt, False)
+        self.assertTrue(result["fresh"])
 
     def test_candidate_mutation_during_check_invalidates_all_evidence(self):
         self.plan([self.command("print('37')")])
@@ -316,43 +330,24 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn('unsafe_or_oversize_json', proc.stdout)
 
-    def test_candidate_symlink_is_refused_before_resolution(self):
-        alias = self.base / 'candidate-alias'
-        alias.symlink_to(self.candidate, target_is_directory=True)
+    def test_external_parent_and_root_aliases_resolve_while_direct_json_symlinks_are_refused(self):
+        alias_root = self.base / 'candidate-alias'
+        alias_root.symlink_to(self.candidate, target_is_directory=True)
+        alias_parent = self.base / 'parent-alias'
+        alias_parent.symlink_to(self.base, target_is_directory=True)
         self.plan()
-        self.error('unsafe_or_missing_directory',
-                   lambda: v.check(alias, self.contract, self.receipt, False))
-        self.assertFalse(self.receipt.exists())
-
-    def test_candidate_symlink_ancestor_is_refused(self):
-        alias = self.base / 'parent-alias'
-        alias.symlink_to(self.base, target_is_directory=True)
-        self.plan()
-        self.error('unsafe_or_missing_directory',
-                   lambda: v.check(alias / 'candidate', self.contract, self.receipt, False))
-        self.assertFalse(self.receipt.exists())
-
-    def test_contract_and_receipt_symlink_ancestors_are_refused(self):
-        alias = self.base / 'parent-alias'
-        alias.symlink_to(self.base, target_is_directory=True)
-        self.plan()
-        for contract, receipt in ((alias / 'contract.json', self.receipt),
-                                  (self.contract, alias / 'receipt.json')):
-            with self.subTest(contract=contract.name, receipt_parent=receipt.parent.name):
-                self.error('unsafe_or_missing_directory',
-                           lambda: v.check(self.candidate, contract, receipt, False))
-                self.assertFalse(self.receipt.exists())
-
-    def test_status_refuses_symlinked_candidate_and_control_paths(self):
-        self.plan()
-        self.run_check(False)
-        alias = self.base / 'parent-alias'
-        alias.symlink_to(self.base, target_is_directory=True)
-        for candidate, contract, receipt in ((alias / 'candidate', self.contract, self.receipt),
-                                            (self.candidate, alias / 'contract.json', self.receipt),
-                                            (self.candidate, self.contract, alias / 'receipt.json')):
-            with self.subTest(candidate=candidate, contract=contract, receipt=receipt):
-                self.error('unsafe_or_missing_directory', lambda: v.status(candidate, contract, receipt))
+        self.assertTrue(v.check(alias_root, alias_parent / 'contract.json',
+                                alias_parent / 'receipt.json', False)['fresh'])
+        self.assertTrue(v.status(alias_parent / 'candidate', alias_parent / 'contract.json',
+                                 alias_parent / 'receipt.json')['fresh'])
+        direct_contract = self.base / 'contract-link.json'
+        direct_contract.symlink_to(self.contract)
+        self.error('unreadable_or_invalid_json',
+                   lambda: v.check(self.candidate, direct_contract, self.base / 'r2.json', False))
+        direct_receipt = self.base / 'receipt-link.json'
+        direct_receipt.symlink_to(self.receipt)
+        self.error('unreadable_or_invalid_json',
+                   lambda: v.status(self.candidate, self.contract, direct_receipt))
 
     def test_reviewed_execution_path_supports_direct_and_nested_commands(self):
         programs = self.base / 'reviewed-bin'
@@ -390,7 +385,7 @@ class VerificationTests(unittest.TestCase):
                 self.error('invalid_execution_path', lambda: self.run_check(False))
         self.assertFalse(self.receipt.exists())
 
-    def test_internal_temporary_alias_is_resolved_without_accepting_candidate_alias(self):
+    def test_internal_temporary_alias_is_resolved(self):
         temporary_root = self.base / 'temporary-root'
         temporary_root.mkdir()
         alias = self.base / 'temporary-alias'
@@ -398,6 +393,83 @@ class VerificationTests(unittest.TestCase):
         self.plan([self.command("print(37)", stdout_json_equals=37)])
         with mock.patch.object(v.tempfile, 'gettempdir', return_value=str(alias)):
             self.assertTrue(self.run_check()['all_requested_checks_passed'])
+
+    def test_benign_git_status_and_index_refresh_keep_receipt_fresh(self):
+        self.git(self.candidate, 'init', '-q')
+        self.git(self.candidate, 'config', 'user.name', 'Test')
+        self.git(self.candidate, 'config', 'user.email', 'test@example.invalid')
+        self.git(self.candidate, 'add', 'README.md')
+        self.git(self.candidate, 'commit', '-q', '-m', 'init')
+        self.plan()
+        self.assertTrue(self.run_check(False)['fresh'])
+        readme = self.candidate / 'README.md'
+        st = readme.stat()
+        os.utime(readme, ns=(st.st_atime_ns, st.st_mtime_ns + 3_000_000_000))
+        self.git(self.candidate, 'update-index', '--refresh')
+        self.git(self.candidate, 'status', '--short')
+        self.assertTrue(v.status(self.candidate, self.contract, self.receipt)['fresh'])
+        readme.write_text('staged change\n')
+        self.git(self.candidate, 'add', 'README.md')
+        self.assertFalse(v.status(self.candidate, self.contract, self.receipt)['fresh'])
+
+    def test_replace_stale_refreshes_expired_receipt_but_never_overwrites_foreign_file(self):
+        self.plan([self.command("print(37)", stdout_json_equals=37)])
+        first = self.run_check()
+        self.assertTrue(first['fresh'])
+        (self.candidate / 'README.md').write_text('updated\n')
+        self.error('receipt_stale_choose_new_path', lambda: self.run_check())
+        refreshed = v.check(self.candidate, self.contract, self.receipt, True, replace_stale=True)
+        self.assertTrue(refreshed['fresh'])
+        self.assertFalse(refreshed['reused'])
+        foreign = self.base / 'foreign.json'
+        foreign.write_text('{"unrelated": true}\n')
+        self.error('inconsistent_receipt',
+                   lambda: v.check(self.candidate, self.contract, foreign, True, replace_stale=True))
+        self.assertEqual(foreign.read_text(), '{"unrelated": true}\n')
+
+    def test_large_external_executable_is_hashed_by_streaming(self):
+        helper = self.base / 'large-helper'
+        helper.write_text('#!/bin/sh\n# ' + ('x' * 128) + '\nprintf 37\n')
+        helper.chmod(0o755)
+        self.contract.write_text(json.dumps({
+            'schema': v.SCHEMA,
+            'checks': [{'id': 'helper', 'argv': [str(helper)], 'stdout_json_equals': 37}],
+            'inspection': {'max_bytes': 64},
+        }))
+        with mock.patch.object(v, 'MAX_FILE_BYTES', 64):
+            result = self.run_check()
+            self.assertTrue(result['all_requested_checks_passed'])
+            self.assertTrue(v.status(self.candidate, self.contract, self.receipt)['fresh'])
+
+    def test_contract_ack_file_clears_reviewed_binary_and_invalidates_on_change(self):
+        self.inspector.stop()
+        self.git(self.candidate, 'init', '-q')
+        self.git(self.candidate, 'config', 'user.name', 'Test')
+        self.git(self.candidate, 'config', 'user.email', 'test@example.invalid')
+        img = self.candidate / 'diagram.png'
+        img_bytes = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
+        img.write_bytes(img_bytes)
+        self.git(self.candidate, 'add', 'README.md', 'diagram.png')
+        self.git(self.candidate, 'commit', '-q', '-m', 'add png')
+        ack = self.base / 'ack.json'
+        import hashlib
+        ack.write_text(json.dumps({
+            'schema': 'openbound-ack/1',
+            'reviewed_binaries': [{
+                'path': 'diagram.png',
+                'sha256': hashlib.sha256(img_bytes).hexdigest(),
+                'reason': 'Reviewed synthetic diagram PNG',
+            }],
+        }))
+        self.contract.write_text(json.dumps({
+            'schema': v.SCHEMA,
+            'checks': [],
+            'inspection': {'candidate_mode': 'both', 'ack_file': str(ack)},
+        }))
+        first = self.run_check(False)
+        self.assertTrue(first['scanner_selected_surfaces_exhausted'])
+        ack.write_text(json.dumps({'schema': 'openbound-ack/1', 'reviewed_binaries': []}))
+        self.assertFalse(v.status(self.candidate, self.contract, self.receipt)['fresh'])
 
 
 if __name__ == "__main__":

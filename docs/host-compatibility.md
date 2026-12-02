@@ -1,6 +1,6 @@
 # Host compatibility: contracts and evidence
 
-Documentation checked 2026-11-01. Host names identify products; versions, trust,
+Documentation checked 2026-12-02. Host names identify products; versions, trust,
 extensions, permissions and execution surfaces determine the actual runtime.
 The table describes documented routes. Observations belong in
 [validation](validation.md), independently of this support contract.
@@ -30,6 +30,7 @@ protocol, launcher framework or permission emulation is introduced.
 | pi | `.pi/skills`, `.agents/skills`, user/package paths; `/skill:openbound`, explicit `--skill` | Project trust can skip project resources in noninteractive modes. Tools use process permissions; cwd does not confine them. Do not treat project trust as a runtime sandbox. |
 | Gemini CLI | `.gemini/skills`, `.agents/skills`, user/extensions; `activate_skill` | Project trust and activation consent are distinct. Activation exposes Skill resources; shell/network rights remain governed by policy. Inventory may exit successfully while excluding an untrusted project. |
 | Cursor | `.cursor/skills`, `.agents/skills`, compatibility paths; `/` Skill selection | Local user copies do not automatically move into SSH/cloud/self-hosted sessions. Check the actual runtime. `agent` on PATH is only a candidate executable until identified. |
+| Antigravity | `.agent/skills`, `.agents/skills`, user `.gemini/config/skills` | Local project/user copies follow host discovery roots and workspace trust; verify the active session loads the reviewed unit. |
 
 OpenCode v2 has a separate documented `skill({id})`/`@skill-id` interface and
 selection metadata. A v1 run establishes no v2 compatibility. Keep the exact

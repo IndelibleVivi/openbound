@@ -87,7 +87,7 @@ class HostTrialTests(unittest.TestCase):
         _, _, explicit = self.prepare(mode="explicit", name="explicit", invocation="/openbound")
         self.assertTrue((explicit / "prompt.md").read_text().startswith("/openbound\n"))
 
-    def test_never_overwrites_existing_trial_or_uses_repo_or_symlink_target(self):
+    def test_never_overwrites_existing_trial_or_uses_repo_or_direct_symlink_target(self):
         self.prepare()
         with self.assertRaises(FileExistsError):
             self.prepare()
@@ -95,8 +95,12 @@ class HostTrialTests(unittest.TestCase):
             trials.prepare(ROOT / "bad-eval", "A", "implicit", "host")
         alias = self.root / "alias"
         alias.symlink_to(self.root, target_is_directory=True)
+        ok_parent_alias = trials.prepare(alias / "ok-trial", "A", "implicit", "host")
+        self.assertTrue(Path(ok_parent_alias["record"]).is_file())
+        direct_alias = self.root / "direct-alias"
+        direct_alias.symlink_to(self.root / "existing-missing", target_is_directory=True)
         with self.assertRaisesRegex(trials.TrialError, "symlink"):
-            trials.prepare(alias / "bad", "A", "implicit", "host")
+            trials.prepare(direct_alias, "A", "implicit", "host")
         with self.assertRaisesRegex(trials.TrialError, "parent_path_component"):
             trials.path(self.root / "missing" / ".." / "otherwise-valid")
 
@@ -337,13 +341,11 @@ class HostTrialTests(unittest.TestCase):
         self.assertFalse(resumed["prior_candidate_identity_matches"])
         self.assertNotEqual(before["candidate_sha256"], trials.assess(record)["candidate_sha256"])
 
-    def test_candidate_index_refresh_gets_new_immutable_runtime_receipt(self):
+    def test_benign_candidate_index_refresh_preserves_candidate_identity_and_reuses_receipt(self):
         _, record, subject = self.prepare()
         target = self.mature_candidate(subject)
         trials.git_fixture(target)
         first = trials.assess(record, execute_reviewed=True)
-        old_paths = [Path(first["runtime"][key]) for key in ("contract_path", "receipt_path")]
-        old_bytes = [item.read_bytes() for item in old_paths]
         normalized = trials.snapshot(target)
         readme = target / "README.md"
         info = readme.stat()
@@ -351,12 +353,11 @@ class HostTrialTests(unittest.TestCase):
         trials.engine("inspect_public_candidate")._run_git_bytes(target, "update-index", "--refresh")
         self.assertEqual(normalized, trials.snapshot(target))
         second = trials.assess(record, execute_reviewed=True)
-        self.assertNotEqual(first["candidate_sha256"], second["candidate_sha256"])
-        self.assertNotEqual(first["runtime"]["check_identity"], second["runtime"]["check_identity"])
-        self.assertNotEqual(first["runtime"]["receipt_path"], second["runtime"]["receipt_path"])
+        self.assertEqual(first["candidate_sha256"], second["candidate_sha256"])
+        self.assertEqual(first["runtime"]["check_identity"], second["runtime"]["check_identity"])
+        self.assertTrue(second["runtime"]["result"]["reused"])
         self.assertTrue(second["facts"]["fixed_runtime_checks_passed"])
         self.assertTrue(second["facts"]["candidate_unchanged_by_assessment"])
-        self.assertEqual(old_bytes, [item.read_bytes() for item in old_paths])
 
     def test_readme_directory_is_not_accepted_as_a_public_work_file(self):
         for case in ("B", "C"):
