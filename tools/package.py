@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXCLUDED = {'.git', '__pycache__', '.pytest_cache', '.ds_store', 'dogfood',
             'raw', 'traces', 'continuity', 'private', '.private', 'validation'}
 SOURCE_FILES = {'.gitignore', '.gitattributes', 'README.md', 'README.zh-CN.md', 'AGENTS.md', 'ENGINEERING_DESIGN.md',
-                'PROVENANCE.md', 'LICENSE-STATUS.md'}
+                'PROVENANCE.md', 'LICENSE', 'LICENSE-STATUS.md'}
 SOURCE_DIRS = {'skills', 'tests', 'tools', 'examples', 'evals', 'docs', '.github',
                'patches', 'provenance'}
 

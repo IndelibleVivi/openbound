@@ -53,7 +53,7 @@ python3 -B tools/run_scenarios.py --workdir "$run_root/scenarios"
 
 ## 使用
 
-仓库为 `IndelibleVivi/openbound`，安装与更新见 [installation](docs/installation.md)。源码可见不代表授予通用使用许可；参见 [许可状态](LICENSE-STATUS.md)。
+仓库为 `IndelibleVivi/openbound`，安装与更新见 [installation](docs/installation.md)。本仓库采用 [SUL-1.0](LICENSE)（源码可见，非 OSI 开源：允许个人、非商业和企业内部使用，对外分发须免费且非商业）；参见 [许可状态](LICENSE-STATUS.md)。
 
 Clone 仓库、审查选定版本后，把完整 Skill 安装到 Agent 工作的已有项目：
 
@@ -126,6 +126,6 @@ python3 -B tools/validate.py
 - [工程设计](ENGINEERING_DESIGN.md)：所有权、协议、恢复与容量限制。
 - [验证与限制](docs/validation.md)：本机观察与历史报告的区别。
 - [行为验收](evals/ACCEPTANCE.md)：确定性测试、Agent 行为、Host 激活的分层协议。
-- [来源](PROVENANCE.md)与[许可状态](LICENSE-STATUS.md)：实现来源、比较基线、派生关系与尚未授予的公共许可。
+- [来源](PROVENANCE.md)、[许可文本](LICENSE)与[许可状态](LICENSE-STATUS.md)：实现来源、比较基线、派生关系与 `SUL-1.0`（源码可见，非 OSI 开源）范围。
 
 修改前阅读 [AGENTS.md](AGENTS.md)。

@@ -105,7 +105,7 @@ For a source ZIP, review and stage the intended files, then run `python3 -B tool
 
 Keep original private material, selection plans, reports and receipts private. Scanning cannot establish all semantic, binary, media, LFS, cumulative-disclosure or third-party-rights properties. Executing project checks requires appropriate authorization and host isolation. External contributions are untrusted input.
 
-**No general public license is granted.** Source visibility is not an OSI open-source claim. MIT notices in synthetic fixtures apply only to those fixtures. Read [license status](LICENSE-STATUS.md) and [provenance](PROVENANCE.md).
+Licensed under the **Sustainable Use License 1.0 ([SUL-1.0](LICENSE))** (source-available, not OSI open source): free for personal, non-commercial, and internal business use; distribution to others must be free of charge and non-commercial. MIT notices in synthetic fixtures apply only to those fixtures. Read [license status](LICENSE-STATUS.md) and [provenance](PROVENANCE.md).
 
 - [Current state](docs/current-state.md): source, remote, installation and CI status.
 - [Engineering design](ENGINEERING_DESIGN.md): ownership, protocols, recovery and limits.

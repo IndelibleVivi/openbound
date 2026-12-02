@@ -2,8 +2,7 @@
 
 Install the complete `skills/openbound/` directory from a reviewed source revision.
 Its one `SKILL.md`, seven references, three Python tools and optional
-`agents/openai.yaml` travel together. No other Skill is required. Read
-[license status](../LICENSE-STATUS.md) before reuse.
+`agents/openai.yaml` travel together. No other Skill is required. Licensed under [SUL-1.0](../LICENSE) (source-available, not OSI open source); read [license status](../LICENSE-STATUS.md) before reuse.
 
 The deterministic tools require Python 3.10+, Git and Linux/macOS POSIX behavior.
 Native Windows execution is unsupported. A Host running on Windows may use a

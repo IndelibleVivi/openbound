@@ -14,7 +14,7 @@ def main():
     parser.add_argument('--manifest', action='store_true')
     options = parser.parse_args()
     required = ['README.md', 'ENGINEERING_DESIGN.md', 'AGENTS.md', 'PROVENANCE.md',
-                'LICENSE-STATUS.md', 'docs/current-state.md', 'docs/validation.md', 'evals/ACCEPTANCE.md',
+                'LICENSE', 'LICENSE-STATUS.md', 'docs/current-state.md', 'docs/validation.md', 'evals/ACCEPTANCE.md',
                 'skills/openbound/SKILL.md', 'skills/openbound/agents/openai.yaml',
                 'skills/openbound/scripts/inspect_public_candidate.py',
                 'skills/openbound/scripts/project_candidate.py',

@@ -14,4 +14,4 @@ Local validation on macOS/Python 3.13.3/Git 2.49.0 checks all 171 unit tests, st
 
 Seven installation profiles are documented routes, not accepted Host integrations. Named-Host explicit/implicit activation, method use, complete outcomes, authorization, live recovery and comparative benefit remain unaccepted until separately observed.
 
-No general license grant has been made; fixture MIT notices remain fixture-scoped. See [license status](../LICENSE-STATUS.md).
+Licensed under [SUL-1.0](../LICENSE) (source-available, not OSI open source); fixture MIT notices remain fixture-scoped. See [license status](../LICENSE-STATUS.md).

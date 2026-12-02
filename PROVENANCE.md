@@ -8,4 +8,4 @@ The current patch also retains plain-directory traversal inside the repository t
 
 Fixtures are synthetic; their identities, domains, paths and token shapes are test inputs. Deterministic tests, reported Agent trials and host activation are separate evidence layers; see [validation](docs/validation.md). Private execution traces are excluded.
 
-Existing rights remain applicable. Fixture MIT notices apply only to their fixtures; see [license status](LICENSE-STATUS.md). ZIP manifests establish payload bytes, not authorship, rights or safety.
+Existing rights remain applicable. OpenBound itself is licensed under [`SUL-1.0`](LICENSE) (source-available, not OSI open source), while fixture MIT notices apply only to their fixtures; see [license status](LICENSE-STATUS.md). ZIP manifests establish payload bytes, not authorship, rights or safety.

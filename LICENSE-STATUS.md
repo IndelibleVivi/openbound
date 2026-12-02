@@ -1,9 +1,11 @@
 # License status
 
-No general public license is granted for OpenBound source, documentation or assets. Public visibility does not make this repository OSI open source or grant unrestricted reuse, redistribution or commercial rights. No repository-wide LICENSE has been selected.
+OpenBound source, Skill instructions, documentation, and diagram assets are licensed under the **Sustainable Use License Version 1.0 (`SUL-1.0`)**; see [`LICENSE`](LICENSE) for the full text.
+
+`SUL-1.0` is **source-available** and is **not** an OSI open-source license. It permits personal, non-commercial, and internal business use and modification, while any distribution or provision to others must be free of charge for non-commercial purposes.
 
 Reused material retains its applicable ownership and provenance. Creating an independent repository does not erase existing rights or automatically cover third-party material. This file does not invent or replace any rights holder's terms.
 
-MIT notices inside synthetic fixture projects apply only to those fixtures, whose author is identified as `Synthetic Fixture Author`. They do not license OpenBound engines, documentation, diagrams or research blueprints.
+MIT notices inside synthetic fixture projects apply only to those fixtures, whose author is identified as `Synthetic Fixture Author`. They do not grant MIT terms for OpenBound engines, documentation, diagrams or research blueprints.
 
-Any future general license requires an explicit scope and rights decision. This is a factual status notice, not legal advice.
+Any future change in license terms requires an explicit scope and rights decision by the maintainer. This is a factual status notice, not legal advice.
